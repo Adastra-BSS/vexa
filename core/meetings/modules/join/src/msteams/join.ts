@@ -208,14 +208,19 @@ export async function joinMicrosoftTeams(
   // We must configure all of these before clicking "Join now" in Step 6.
 
   log("Step 3: Camera handling...");
-  // Turn camera off to be unobtrusive
-  try {
-    const cameraButton = page.locator(teamsCameraButtonSelectors[0]);
-    await cameraButton.waitFor({ timeout: 5000 });
-    await cameraButton.click();
-    log("✅ Camera turned off");
-  } catch (error) {
-    log("ℹ️ Camera button not found or already off");
+  // With the logo camera (BOT_LOGO_CAMERA, installed by the bot's capture bridge) the camera is the
+  // bot's picture and stays on; otherwise turn it off to be unobtrusive.
+  if ((process.env.BOT_LOGO_CAMERA || "").trim().toLowerCase() === "true") {
+    log("Camera left on: it shows the bot's logo");
+  } else {
+    try {
+      const cameraButton = page.locator(teamsCameraButtonSelectors[0]);
+      await cameraButton.waitFor({ timeout: 5000 });
+      await cameraButton.click();
+      log("✅ Camera turned off");
+    } catch (error) {
+      log("ℹ️ Camera button not found or already off");
+    }
   }
 
   log("Step 4: Trying to set display name...");
