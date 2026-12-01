@@ -237,6 +237,15 @@
    ]
   },
   {
+   "key": "BOT_LOGO_CAMERA",
+   "class": "defaulted",
+   "default": "(unset - off)",
+   "description": "true: the bot's camera shows its logo instead of staying off; forwarded to spawned bots when set",
+   "targets": [
+    "helm"
+   ]
+  },
+  {
    "key": "BOT_SPEAKER_MIN_AUDIO_SEC",
    "class": "defaulted",
    "default": "(unset — bot default)",
