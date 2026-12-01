@@ -256,11 +256,3 @@ def test_meeting_bot_forwards_the_chat_keepalive_mode_when_set(monkeypatch):
     assert "BOT_CHAT_KEEPALIVE" not in default_registry().get("meeting-bot").base_env
     monkeypatch.setenv("BOT_CHAT_KEEPALIVE", "refresh")
     assert default_registry().get("meeting-bot").base_env["BOT_CHAT_KEEPALIVE"] == "refresh"
-
-
-def test_meeting_bot_forwards_the_logo_camera_switch_when_set(monkeypatch):
-    """BOT_LOGO_CAMERA reaches the bot when a deployment sets it; unset, the camera stays off."""
-    monkeypatch.delenv("BOT_LOGO_CAMERA", raising=False)
-    assert "BOT_LOGO_CAMERA" not in default_registry().get("meeting-bot").base_env
-    monkeypatch.setenv("BOT_LOGO_CAMERA", "true")
-    assert default_registry().get("meeting-bot").base_env["BOT_LOGO_CAMERA"] == "true"

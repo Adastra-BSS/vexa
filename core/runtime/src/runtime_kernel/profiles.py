@@ -149,8 +149,6 @@ def default_registry() -> ProfileRegistry:
             "BOT_CHAT_DISCARD_ACK",
             # on | nudge | refresh | off - how a listening Teams bot keeps receiving the chat.
             "BOT_CHAT_KEEPALIVE",
-            # true: the bot's camera shows its logo instead of staying off (bot src/logo-camera.ts).
-            "BOT_LOGO_CAMERA",
             "RECORD_VIDEO",
             "RECORD_SEGMENT_SECONDS",
             "VIDEO_RESOLUTION",
