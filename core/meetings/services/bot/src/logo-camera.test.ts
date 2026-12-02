@@ -79,7 +79,8 @@ async function browserCases(): Promise<void> {
       canvas.height = video.videoHeight;
       const g = canvas.getContext('2d')!;
       g.drawImage(video, 0, 0);
-      const pixel = (x: number, y: number) => Array.from(g.getImageData(x, y, 1, 1).data.slice(0, 3));
+      // No named helper inside page.evaluate: tsx wraps named functions in a __name() call that the
+      // page does not define.
       const settings = track.getSettings();
       track.stop();
       const audioOnly = await navigator.mediaDevices.getUserMedia({ video: false }).catch(() => null);
@@ -89,8 +90,8 @@ async function browserCases(): Promise<void> {
         height: video.videoHeight,
         frameRate: settings.frameRate,
         deviceId: settings.deviceId,
-        corner: pixel(5, 5),
-        centre: pixel(Math.floor(video.videoWidth / 2), Math.floor(video.videoHeight / 2)),
+        corner: Array.from(g.getImageData(5, 5, 1, 1).data.slice(0, 3)),
+        centre: Array.from(g.getImageData(Math.floor(video.videoWidth / 2), Math.floor(video.videoHeight / 2), 1, 1).data.slice(0, 3)),
         readyStateAfterStop: track.readyState,
         audioOnlyVideoTracks: audioOnly ? audioOnly.getVideoTracks().length : 0,
       };

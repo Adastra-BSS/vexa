@@ -15,13 +15,15 @@
  * document.querySelector, so a browser-context array full of it ships green
  * under a Playwright-only parse while every entry is dead. Hence two lanes:
  *
- * LANE 1 — Playwright (locator) arrays. HOW: playwright-core's server-side
- * `Selectors.parseSelector` performs the exact parse + engine validation the
- * live locator path runs before touching the page. playwright-core is resolved
- * THROUGH the declared `playwright` dependency, so validation always happens
- * against the engine version this module actually ships with (its exports map
- * hides lib/server/selectors.js, hence the two-step package.json resolution +
- * direct file require). SCOPE: exported arrays whose name ends in `Selectors`
+ * LANE 1 — Playwright (locator) arrays. HOW: playwright-core's own selector
+ * parser (`iso.parseSelector` from its `lib/coreBundle` export) runs the exact
+ * parse the live locator path runs before touching the page, and every part's
+ * engine name must be one the shipped injected script registers. Since 1.62 the
+ * server's `Selectors` class is bundled away, and the parser alone accepts any
+ * engine name (`text*=` included), so the engine names are read from the same
+ * bundle: the gate stays tied to the engine version this module ships with.
+ * playwright-core is resolved THROUGH the declared `playwright` dependency.
+ * SCOPE: exported arrays whose name ends in `Selectors`
  * or `Indicators`. `*Texts` / `*ClassNames` exports are raw strings consumed
  * inside page.evaluate() / textContent matching — NOT locator selectors — and
  * are excluded on purpose.
@@ -38,6 +40,7 @@
  * Run: npx tsx src/shared/selector-validity.test.ts
  */
 
+import * as fs from 'fs';
 import * as path from 'path';
 import { JSDOM } from 'jsdom';
 import * as googlemeet from '../googlemeet/selectors';
@@ -49,8 +52,23 @@ const playwrightPkgDir = path.dirname(require.resolve('playwright/package.json')
 const coreDir = path.dirname(
   require.resolve('playwright-core/package.json', { paths: [playwrightPkgDir] }),
 );
-const { Selectors } = require(path.join(coreDir, 'lib', 'server', 'selectors.js'));
-const validator = new Selectors([], undefined);
+const coreBundlePath = path.join(coreDir, 'lib', 'coreBundle.js');
+const { iso } = require(coreBundlePath);
+// The injected script registers each engine as `this._engines.set("<name>", ...)`; the bundle keeps
+// that source as text, escaped quotes included.
+const knownEngines = new Set(
+  Array.from(
+    fs.readFileSync(coreBundlePath, 'utf8').matchAll(/_engines\.set\(\\?"([^"\\]+)/g),
+    (m) => m[1],
+  ),
+);
+const validator = {
+  parseSelector(sel: string): void {
+    for (const part of iso.parseSelector(sel).parts) {
+      if (!knownEngines.has(part.name)) throw new Error(`Unknown engine "${part.name}" while parsing selector ${sel}`);
+    }
+  },
+};
 
 const SELECTOR_ARRAY = /(Selectors|Indicators)$/;
 const modules: Record<string, Record<string, unknown>> = { googlemeet, msteams, zoom, jitsi };
@@ -67,7 +85,7 @@ for (const [modName, mod] of Object.entries(modules)) {
     for (const sel of value as string[]) {
       checked++;
       try {
-        validator.parseSelector(sel, false);
+        validator.parseSelector(sel);
       } catch (e: any) {
         invalid++;
         console.log(
@@ -86,6 +104,26 @@ if (arrays < 10 || checked < 100) {
   console.log(
     `  \x1b[31mFAIL\x1b[0m gate self-check: only ${arrays} arrays / ${checked} selectors ` +
     `matched the (Selectors|Indicators)$ filter — did the export naming change?`,
+  );
+}
+
+// Self-check: the engine names come from bundle text, so a Playwright release that renames the
+// registration would leave the set empty and reject everything, or a looser read would accept a
+// dead engine. Both ends are pinned: the core engines are known, and `text*=` is refused.
+const coreEngines = ['css', 'text', 'xpath', 'role', 'nth', 'visible', 'internal:has-text'];
+const missingEngines = coreEngines.filter((name) => !knownEngines.has(name));
+let deadEngineRefused = false;
+try {
+  validator.parseSelector('text*="x"');
+} catch {
+  deadEngineRefused = true;
+}
+if (missingEngines.length || !deadEngineRefused) {
+  gateBroken = true;
+  console.log(
+    `  \x1b[31mFAIL\x1b[0m gate self-check: engines read from ${coreBundlePath} ` +
+    (missingEngines.length ? `lack ${missingEngines.join(', ')}` : 'accept the dead engine text*') +
+    ' — did playwright-core change how it registers engines?',
   );
 }
 
