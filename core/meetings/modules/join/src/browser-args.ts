@@ -85,29 +85,20 @@ export const JOIN_BROWSER_ARGS: readonly string[] = [
   "--audio-buffer-size=2048",
 ];
 
-/** Whether the bot forces SharedArrayBuffer on. Deployment knob BOT_ENABLE_SHARED_ARRAY_BUFFER,
- *  default off. */
-export function sharedArrayBufferForced(): boolean {
-  return (process.env.BOT_ENABLE_SHARED_ARRAY_BUFFER || "").trim().toLowerCase() === "true";
-}
-
 /** Teams' newer media stack decodes every remote audio stream in a WASM AudioWorklet that needs
  *  SharedArrayBuffer. A guest bot lands on teams.microsoft.com/light-meetings, which sends no
  *  COOP/COEP/Document-Isolation-Policy, so the page is not crossOriginIsolated, SharedArrayBuffer
- *  is undefined, the decoder fails to start and every remote track plays digital silence. The
- *  SharedArrayBuffer feature makes the constructor available without isolation.
+ *  is undefined, the decoder fails to start and the bot hears nothing. The SharedArrayBuffer
+ *  feature makes the constructor available without isolation.
  *
  *  Chromium honours only the LAST --enable-features switch, and Playwright puts its own
  *  --enable-features=CDPScreenshotNewSurface before the caller's args, so this switch must carry
  *  that feature too or screenshots fall back to the legacy surface. */
-export function getMediaFeatureArgs(): string[] {
-  if (!sharedArrayBufferForced()) return [];
-  return ["--enable-features=SharedArrayBuffer,CDPScreenshotNewSurface"];
-}
+export const MEDIA_FEATURE_ARGS: readonly string[] = ["--enable-features=SharedArrayBuffer,CDPScreenshotNewSurface"];
 
 /** The canonical join launch args, as a fresh mutable array per call. Includes
  *  the pinned-locale flags (#856) so every launch path — production bot and the
  *  debug harness — is byte-identical and speaks the same UI language. */
 export function getJoinBrowserArgs(): string[] {
-  return [...JOIN_BROWSER_ARGS, ...getLocaleBrowserArgs(), ...getMediaFeatureArgs()];
+  return [...JOIN_BROWSER_ARGS, ...getLocaleBrowserArgs(), ...MEDIA_FEATURE_ARGS];
 }

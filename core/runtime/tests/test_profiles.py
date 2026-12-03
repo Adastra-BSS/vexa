@@ -256,12 +256,3 @@ def test_meeting_bot_forwards_the_chat_keepalive_mode_when_set(monkeypatch):
     assert "BOT_CHAT_KEEPALIVE" not in default_registry().get("meeting-bot").base_env
     monkeypatch.setenv("BOT_CHAT_KEEPALIVE", "refresh")
     assert default_registry().get("meeting-bot").base_env["BOT_CHAT_KEEPALIVE"] == "refresh"
-
-
-def test_meeting_bot_forwards_the_shared_array_buffer_switch_when_set(monkeypatch):
-    """BOT_ENABLE_SHARED_ARRAY_BUFFER reaches the bot when a deployment sets it; unset, the bot
-    launches Chromium without it."""
-    monkeypatch.delenv("BOT_ENABLE_SHARED_ARRAY_BUFFER", raising=False)
-    assert "BOT_ENABLE_SHARED_ARRAY_BUFFER" not in default_registry().get("meeting-bot").base_env
-    monkeypatch.setenv("BOT_ENABLE_SHARED_ARRAY_BUFFER", "true")
-    assert default_registry().get("meeting-bot").base_env["BOT_ENABLE_SHARED_ARRAY_BUFFER"] == "true"

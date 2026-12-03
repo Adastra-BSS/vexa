@@ -918,16 +918,10 @@ export async function startCaptureBridge(
       // mix ONLY the mainAudio track. Jitsi keeps combining all tracks (its topology isn't witnessed).
       const setupMix = (): void => {
         let streams = (w.__vexaCapturedRemoteAudioStreams || []) as Array<any>;
+        // The render tap's streams (installed pre-navigation): present only on Teams' newer media
+        // stack, whose WebRTC tracks carry nothing.
         const rendered = (w.__vexaTeamsRenderedStreams || []) as Array<any>;
-        if (isTeams && rendered.length) {
-          // The new media stack's own playback (the render tap above): the WebRTC tracks carry
-          // nothing on that stack, so the main-audio selection below would only ever fall back.
-          if (!w.__vexaTeamsRenderedReported) {
-            w.__vexaTeamsRenderedReported = true;
-            w.logBot?.('[mixed] capturing the Teams renderer output (' + rendered.length + ' stream(s)) instead of the WebRTC tracks');
-          }
-          streams = rendered;
-        } else if (isTeams && streams.length) {
+        if (isTeams && (streams.length || rendered.length)) {
           // selectTeamsMixStreams (bundled via VexaBrowserUtils) prefers the server mix and FAILS OPEN
           // if it never appears — see its doc for why an unconditional preference is the more
           // dangerous bug. Kept out of this callback so the page and its unit test run one
@@ -968,8 +962,13 @@ export async function startCaptureBridge(
               graceMs: mainAudioGraceMs,
               mainAudioSilent: !!w.__vexaTeamsMainAudioDead,
               mainAudioCapturedMs: w.__vexaMixCaptureStartedMs ? Date.now() - w.__vexaMixCaptureStartedMs : 0,
+              rendered,
             });
-            if (sel.outcome === 'main-audio') { w.__vexaTeamsNoMainSince = null; }
+            if (sel.outcome === 'renderer' && w.__vexaTeamsRenderedCount !== rendered.length) {
+              w.__vexaTeamsRenderedCount = rendered.length;
+              w.logBot?.('[mixed] capturing the Teams renderer output (' + rendered.length + ' stream(s)) instead of the WebRTC tracks');
+            }
+            if (sel.outcome === 'main-audio' || sel.outcome === 'renderer') { w.__vexaTeamsNoMainSince = null; }
             else { w.__vexaTeamsNoMainSince = w.__vexaTeamsNoMainSince || Date.now(); }
             // Re-emitted on EVERY falling-back rescan, deliberately: the latched one-shot warning it
             // replaces meant a bot capturing the wrong thing said so once and looked healthy after.

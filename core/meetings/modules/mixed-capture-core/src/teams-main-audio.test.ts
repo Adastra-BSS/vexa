@@ -17,6 +17,23 @@ const check = (name: string, cond: boolean, detail = ''): void => {
 };
 const stream = (...ids: string[]): StreamLike => ({ getAudioTracks: () => ids.map((id) => ({ id })) });
 
+// ── 0. The new media stack: a tapped renderer stream wins over every track, mainAudio included. ──
+{
+  const mix = stream('mainAudio-0');
+  const rendered = stream('rendered-1');
+  const r = selectTeamsMixStreams([mix, stream('dominantSpeaker-7')], { firstMissMs: null, nowMs: 1_000_000, rendered: [rendered] });
+  check('a tapped renderer stream is captured alone, even beside a mainAudio track',
+    r.outcome === 'renderer' && r.streams.length === 1 && r.streams[0] === rendered,
+    `${r.outcome} n=${r.streams.length}`);
+  const silent = selectTeamsMixStreams([mix], { firstMissMs: null, nowMs: 1_000_000, mainAudioSilent: true, rendered: [rendered] });
+  check('the renderer still wins once mainAudio proved silent, with no fallback observation',
+    silent.outcome === 'renderer' && !silent.observation, `${silent.outcome} ${JSON.stringify(silent.observation)}`);
+  const none = selectTeamsMixStreams([], { firstMissMs: null, nowMs: 1_000_000, rendered: [rendered] });
+  check('the renderer is captured even before any WebRTC track was mirrored', none.outcome === 'renderer', none.outcome);
+  const empty = selectTeamsMixStreams([mix], { firstMissMs: null, nowMs: 1_000_000, rendered: [] });
+  check('with no renderer tapped the old stack is selected exactly as before', empty.outcome === 'main-audio', empty.outcome);
+}
+
 // ── 1. The fix itself: the mix is present alongside the redundant track → mix ALONE. ──
 {
   const mix = stream('mainAudio-0');
