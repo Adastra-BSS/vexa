@@ -1,5 +1,6 @@
 /**
- * The logo camera switch as the join flows read it, and the Google Meet lobby's camera step.
+ * The logo camera switch as the join flows read it, and the camera step of the Google Meet lobby
+ * and the Teams pre-join screen.
  *
  * The bot installs a camera that shows a still logo (BOT_LOGO_CAMERA, the bot service's
  * logo-camera.ts) for exactly the platforms listed here, and each of those join flows must then
@@ -7,13 +8,14 @@
  * the join turns it off shows nothing, and a join that leaves the camera on where none is
  * installed changes nothing either, but a platform in neither list must behave as it always did.
  *
- * The Meet page is a stand-in with only what the step touches: waitForSelector, and a handle that
- * reports its aria-label. No browser, no live meeting.
+ * The Meet and Teams pages are stand-ins with only what each step touches: finding the camera
+ * control, reading its aria-label, clicking it. No browser, no live meeting.
  *
  * Run: npx tsx src/shared/logo-camera.test.ts
  */
 import { LOGO_CAMERA_PLATFORMS, keepsCameraOnForLogo, logoCameraEnabled } from './logo-camera';
 import { settleMeetLobbyCamera } from '../googlemeet/join';
+import { settleTeamsPrejoinCamera } from '../msteams/join';
 import { googleCameraButtonSelectors } from '../googlemeet/selectors';
 
 let failed = 0;
@@ -92,7 +94,76 @@ async function meetCases(): Promise<void> {
   );
 }
 
+/**
+ * A Teams pre-join screen whose camera button carries this aria-label, or no button when null.
+ * A click flips the label between its on and off wording, unless the button is stuck.
+ */
+function prejoin(cameraLabel: string | null, stuck = false): { page: any; clicks: number } {
+  const state = { label: cameraLabel, clicks: 0 };
+  const matches = (selector: string): boolean =>
+    state.label !== null &&
+    selector.split(',').some((part) => {
+      const match = part.match(/aria-label\*="([^"]+)"/);
+      return !!match && state.label!.includes(match[1]);
+    });
+  const locator = (selector: string) => {
+    const self = {
+      first: () => self,
+      waitFor: async () => {
+        if (!matches(selector)) throw new Error(`Timeout waiting for ${selector}`);
+      },
+      getAttribute: async (name: string) => (name === 'aria-label' && matches(selector) ? state.label : null),
+      click: async () => {
+        state.clicks++;
+        if (stuck || state.label === null) return;
+        state.label = state.label.includes('Turn on') ? state.label.replace('Turn on', 'Turn off') : state.label.replace('Turn off', 'Turn on');
+      },
+    };
+    return self;
+  };
+  const holder = {
+    page: { locator, waitForTimeout: async () => undefined },
+    get clicks() {
+      return state.clicks;
+    },
+  };
+  return holder;
+}
+
+async function teamsCases(): Promise<void> {
+  console.log('Teams pre-join camera');
+
+  let p = prejoin('Turn off camera');
+  let outcome = await settleTeamsPrejoinCamera(p.page, 50, {});
+  check('switch off, camera on: it is turned off', outcome === 'turned-off' && p.clicks === 1, `got ${outcome}, ${p.clicks} clicks`);
+
+  p = prejoin('Turn on camera');
+  outcome = await settleTeamsPrejoinCamera(p.page, 50, {});
+  check('switch off, camera already off: nothing is clicked', outcome === 'already-off' && p.clicks === 0, `got ${outcome}, ${p.clicks} clicks`);
+
+  p = prejoin('Turn off camera');
+  outcome = await settleTeamsPrejoinCamera(p.page, 50, ON);
+  check('switch on, camera on: it is left on', outcome === 'left-on' && p.clicks === 0, `got ${outcome}, ${p.clicks} clicks`);
+
+  p = prejoin('Turn on camera');
+  outcome = await settleTeamsPrejoinCamera(p.page, 50, ON);
+  check('switch on, camera off: it is turned on', outcome === 'turned-on' && p.clicks === 1, `got ${outcome}, ${p.clicks} clicks`);
+
+  p = prejoin('Turn video on');
+  outcome = await settleTeamsPrejoinCamera(p.page, 50, ON);
+  check('switch on, the other wording of an off camera: it is clicked too', p.clicks === 1, `got ${outcome}, ${p.clicks} clicks`);
+
+  p = prejoin('Turn on camera', true);
+  outcome = await settleTeamsPrejoinCamera(p.page, 50, ON);
+  check('switch on, the click does not take: reported as still off', outcome === 'stayed-off' && p.clicks === 1, `got ${outcome}, ${p.clicks} clicks`);
+
+  p = prejoin(null);
+  outcome = await settleTeamsPrejoinCamera(p.page, 50, ON);
+  check('switch on, no camera button: reported, nothing clicked', outcome === 'no-camera' && p.clicks === 0, `got ${outcome}, ${p.clicks} clicks`);
+}
+
 meetCases()
+  .then(teamsCases)
   .then(() => {
     if (failed) {
       console.log(`\n${failed} check(s) failed`);
