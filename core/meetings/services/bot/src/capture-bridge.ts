@@ -699,6 +699,50 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
     }
   })();`).catch(() => { /* never fatal at launch */ });
 
+  // Teams' newer media stack (see the media-path probe above) never plays remote audio through the
+  // WebRTC tracks: it pulls the encoded frames off each receiver, decodes them in a WASM worklet and
+  // plays the result through its own renderer AudioWorkletNode, so every mirrored track stays
+  // digitally silent. The renderer node's output is the meeting as Teams plays it, so it is tapped
+  // into a MediaStream here and the mix below prefers it whenever one exists. The old stack builds
+  // no such node, so its capture is untouched. The level lines say whether the tap carries sound.
+  if (inv.platform === 'teams') {
+    await context.addInitScript(`(() => {
+      if (window.__vexaRenderTapInstalled || typeof window.AudioWorkletNode !== 'function') return;
+      window.__vexaRenderTapInstalled = true;
+      window.__vexaTeamsRenderedStreams = window.__vexaTeamsRenderedStreams || [];
+      var left = 40;
+      var say = function (m) { if (left-- > 0) { try { console.log('[vexabrowser] render-tap ' + m); } catch (e) {} } };
+      window.AudioWorkletNode = new Proxy(window.AudioWorkletNode, { construct: function (t, a, nt) {
+        var node = Reflect.construct(t, a, nt);
+        var name = String(a && a[1]);
+        say('worklet-node ' + name + ' inputs=' + node.numberOfInputs + ' outputs=' + node.numberOfOutputs);
+        if (/render/i.test(name) && node.numberOfOutputs > 0) {
+          try {
+            var ctx = node.context;
+            var dest = ctx.createMediaStreamDestination();
+            node.connect(dest);
+            window.__vexaTeamsRenderedStreams.push(dest.stream);
+            var an = ctx.createAnalyser();
+            an.fftSize = 2048;
+            node.connect(an);
+            var buf = new Float32Array(an.fftSize);
+            var peak = 0, ticks = 0;
+            var timer = setInterval(function () {
+              an.getFloatTimeDomainData(buf);
+              var sum = 0;
+              for (var i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+              peak = Math.max(peak, Math.sqrt(sum / buf.length));
+              if (++ticks % 10 === 0) { say('level ' + name + ' rms_peak_5s=' + peak.toFixed(4) + ' ctx=' + ctx.state + '@' + ctx.sampleRate); peak = 0; }
+              if (ticks > 600) clearInterval(timer);
+            }, 500);
+            say('tapped ' + name + ' stream=' + dest.stream.id);
+          } catch (e) { say('tap failed ' + name + ': ' + e); }
+        }
+        return node;
+      } });
+    })();`).catch(() => { /* never fatal at launch */ });
+  }
+
   // Zoom/Teams expose NO per-participant <audio> in the DOM — install the WebRTC hook so each
   // remote audio track is mirrored into a hidden <audio> element (→ __vexaCapturedRemoteAudioStreams)
   // the mixed lane combines. Jitsi rides the same hook: its remote audio also arrives as WebRTC
@@ -874,7 +918,16 @@ export async function startCaptureBridge(
       // mix ONLY the mainAudio track. Jitsi keeps combining all tracks (its topology isn't witnessed).
       const setupMix = (): void => {
         let streams = (w.__vexaCapturedRemoteAudioStreams || []) as Array<any>;
-        if (isTeams && streams.length) {
+        const rendered = (w.__vexaTeamsRenderedStreams || []) as Array<any>;
+        if (isTeams && rendered.length) {
+          // The new media stack's own playback (the render tap above): the WebRTC tracks carry
+          // nothing on that stack, so the main-audio selection below would only ever fall back.
+          if (!w.__vexaTeamsRenderedReported) {
+            w.__vexaTeamsRenderedReported = true;
+            w.logBot?.('[mixed] capturing the Teams renderer output (' + rendered.length + ' stream(s)) instead of the WebRTC tracks');
+          }
+          streams = rendered;
+        } else if (isTeams && streams.length) {
           // selectTeamsMixStreams (bundled via VexaBrowserUtils) prefers the server mix and FAILS OPEN
           // if it never appears — see its doc for why an unconditional preference is the more
           // dangerous bug. Kept out of this callback so the page and its unit test run one
