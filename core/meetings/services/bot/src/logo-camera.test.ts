@@ -115,6 +115,50 @@ async function browserCases(): Promise<void> {
     check('the middle of the frame shows the dark icon', darkPixels >= 20, `got ${darkPixels} dark pixels in the middle row`);
     check('a stopped track ends', result.readyStateAfterStop === 'ended', `got ${result.readyStateAfterStop}`);
     check('a request without video gets no logo track', result.audioOnlyVideoTracks === 0, `got ${result.audioOnlyVideoTracks}`);
+
+    // A meeting page may copy the camera track, or ask for the camera twice, and stop one of them.
+    // The others must stay the logo camera and keep receiving frames: a live readyState alone would
+    // also be true of a frozen picture, so the frames each <video> presents are counted.
+    const copies = await page.evaluate(async () => {
+      const first = await navigator.mediaDevices.getUserMedia({ video: true });
+      const second = await navigator.mediaDevices.getUserMedia({ video: true });
+      const [original] = first.getVideoTracks();
+      const [other] = second.getVideoTracks();
+      const copy = original.clone();
+      const copyOfCopy = copy.clone();
+      const [streamCopy] = first.clone().getVideoTracks();
+      original.stop();
+      const videos: HTMLVideoElement[] = [];
+      for (const track of [copy, other]) {
+        const video = document.createElement('video');
+        video.muted = true;
+        video.srcObject = new MediaStream([track]);
+        // Not awaited: with no frame arriving play() never settles, and that is the failure looked for.
+        video.play().catch(() => undefined);
+        videos.push(video);
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+      const before = videos.map((video) => video.getVideoPlaybackQuality().totalVideoFrames);
+      await new Promise((r) => setTimeout(r, 1500));
+      const after = videos.map((video) => video.getVideoPlaybackQuality().totalVideoFrames);
+      return {
+        separateTracks: original.id !== other.id,
+        otherState: other.readyState,
+        copyDevice: copy.getSettings().deviceId,
+        copyOfCopyDevice: copyOfCopy.getSettings().deviceId,
+        streamCopyDevice: streamCopy.getSettings().deviceId,
+        copyFrames: after[0] - before[0],
+        otherFrames: after[1] - before[1],
+      };
+    });
+    check('each request gets its own track', copies.separateTracks);
+    check('stopping one request leaves the other live', copies.otherState === 'live', `got ${copies.otherState}`);
+    check('a copy reports the logo device', copies.copyDevice === 'vexa-logo-camera', `got ${copies.copyDevice}`);
+    check('a copy of a copy reports the logo device', copies.copyOfCopyDevice === 'vexa-logo-camera', `got ${copies.copyOfCopyDevice}`);
+    check('a copied stream reports the logo device', copies.streamCopyDevice === 'vexa-logo-camera', `got ${copies.streamCopyDevice}`);
+    // 1.5 s at the logo rate is 7 frames; 3 allows for a slow machine and still rules out a freeze.
+    check('a copy keeps receiving frames after the original stops', copies.copyFrames >= 3, `got ${copies.copyFrames} frames in 1.5 s`);
+    check('another request keeps receiving frames after the first stops', copies.otherFrames >= 3, `got ${copies.otherFrames} frames in 1.5 s`);
   } finally {
     await context.close().catch(() => undefined);
     rmSync(dataDir, { recursive: true, force: true });

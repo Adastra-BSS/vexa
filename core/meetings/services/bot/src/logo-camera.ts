@@ -49,30 +49,52 @@ export function logoCameraInitScript(png: Buffer, fps: number = LOGO_CAMERA_FPS)
     camera.toJSON = () => ({ ...camera });
     return [...devices, camera];
   };
-  const logoTrack = async () => {
-    const image = await bitmap;
-    const canvas = document.createElement('canvas');
-    canvas.width = image.width;
-    canvas.height = image.height;
-    const g = canvas.getContext('2d');
-    const draw = () => g.drawImage(image, 0, 0);
-    draw();
-    // A canvas stream only emits a frame when the canvas is drawn on; redraw at the stream's rate
-    // so the track stays live rather than stalling on its first frame.
-    const timer = setInterval(draw, Math.round(1000 / FPS));
-    const track = canvas.captureStream(FPS).getVideoTracks()[0];
-    track.addEventListener('ended', () => clearInterval(timer));
-    const stop = track.stop.bind(track);
-    track.stop = () => { clearInterval(timer); stop(); };
+  // One canvas and one redraw timer for the whole page, started on first use and never stopped.
+  // A canvas stream only emits a frame when the canvas is drawn on, so the redraw is what keeps
+  // every track live. Tied to one track it froze that track's copies when the track was stopped;
+  // redrawing a frame this small a few times a second costs too little to be worth counting users.
+  let frames = null;
+  const logoCanvas = () => {
+    if (!frames) {
+      frames = bitmap.then((image) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const g = canvas.getContext('2d');
+        const draw = () => g.drawImage(image, 0, 0);
+        draw();
+        setInterval(draw, Math.round(1000 / FPS));
+        return canvas;
+      });
+    }
+    return frames;
+  };
+  // A page matches a track to the camera it chose by the track's deviceId. Copies are new track
+  // objects, so the label is put on them too, however deep the copying goes.
+  const asLogoCamera = (track) => {
     const settings = track.getSettings.bind(track);
     track.getSettings = () => ({ ...settings(), deviceId: DEVICE_ID });
+    const clone = track.clone.bind(track);
+    track.clone = () => asLogoCamera(clone());
     return track;
   };
+  // Copying a stream copies its tracks natively, without going through track.clone().
+  const withLogoCopies = (stream) => {
+    const clone = stream.clone.bind(stream);
+    stream.clone = () => {
+      const copy = clone();
+      copy.getVideoTracks().forEach(asLogoCamera);
+      return withLogoCopies(copy);
+    };
+    return stream;
+  };
+  // Every request gets a track of its own, so one caller stopping its track ends no one else's.
+  const logoTrack = async () => asLogoCamera((await logoCanvas()).captureStream(FPS).getVideoTracks()[0]);
   md.getUserMedia = async (constraints) => {
     if (!constraints || !constraints.video) return getUserMedia(constraints);
     const stream = constraints.audio ? await getUserMedia({ audio: constraints.audio }) : new MediaStream();
     stream.addTrack(await logoTrack());
-    return stream;
+    return withLogoCopies(stream);
   };
 })();`;
 }
