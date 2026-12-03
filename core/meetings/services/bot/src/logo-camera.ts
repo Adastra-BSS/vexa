@@ -1,0 +1,185 @@
+/**
+ * A still logo as the bot's camera, so its video tile shows the logo instead of the platform's
+ * default avatar (BOT_LOGO_CAMERA=true).
+ *
+ * A guest in a Teams or Google Meet call has no profile picture; the only image it can show is a
+ * video stream. The script is installed for the platforms whose join flow then leaves the camera
+ * on (LOGO_CAMERA_PLATFORMS in @vexa/join), and for no other.
+ * Chromium's --use-fake-device-for-media-stream would supply a camera but also replaces the
+ * microphone with a tone generator, breaking the PulseAudio virtual_mic the speak path uses. So
+ * only the camera is faked, in the page: enumerateDevices offers one videoinput, the logo, and a
+ * getUserMedia call that asks for video gets a canvas track of the logo added to the real audio.
+ *
+ * A still image needs few pixels and frames: 640x360 at 5 fps cost about a third of the CPU of
+ * 1280x720 at 15 fps in a live Teams measurement.
+ */
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { LOGO_CAMERA_PLATFORMS, keepsCameraOnForLogo, logoCameraEnabled } from '@vexa/join';
+import type { Platform } from './config.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+/** The logo frame shipped with the bot: src/ and dist/ both sit next to assets/. */
+export const DEFAULT_LOGO_CAMERA_IMAGE = resolve(HERE, '../assets/logo-camera.png');
+
+export const LOGO_CAMERA_FPS = 5;
+
+// The switch and the platforms it acts on belong to the join flows, which have to leave the camera
+// on wherever this script installs one; both are read from there so the two cannot disagree.
+export { LOGO_CAMERA_PLATFORMS, logoCameraEnabled };
+
+/**
+ * The init script for a PNG. The image travels inside the script as base64 and is decoded with
+ * createImageBitmap from a Blob: no <img> load, so the meeting page's img-src policy cannot block it.
+ */
+export function logoCameraInitScript(png: Buffer, fps: number = LOGO_CAMERA_FPS): string {
+  return `(() => {
+  const md = navigator.mediaDevices;
+  if (!md || md.__vexaLogoCamera) return;
+  md.__vexaLogoCamera = true;
+  const DEVICE_ID = 'vexa-logo-camera';
+  const PNG_BASE64 = ${JSON.stringify(png.toString('base64'))};
+  const FPS = ${Number(fps)};
+  const bytes = Uint8Array.from(atob(PNG_BASE64), (c) => c.charCodeAt(0));
+  const bitmap = createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+  // An image that cannot be decoded is reported to whoever asks for the camera; without a handler
+  // here it would also surface in the page as an unhandled rejection before anyone has asked.
+  bitmap.catch(() => {});
+  const enumerate = md.enumerateDevices.bind(md);
+  const getUserMedia = md.getUserMedia.bind(md);
+  const LABEL = 'Camera';
+  // The frame size, known once the logo is decoded; the camera's capabilities report it.
+  let size = null;
+  bitmap.then((image) => { size = { width: image.width, height: image.height }; }, () => {});
+  const range = (value) => ({ min: value, max: value });
+  const deviceCapabilities = () => ({
+    deviceId: DEVICE_ID,
+    groupId: DEVICE_ID,
+    facingMode: [],
+    ...(size ? { width: range(size.width), height: range(size.height), aspectRatio: range(size.width / size.height) } : {}),
+    frameRate: range(FPS),
+  });
+  // The camera entry is an InputDeviceInfo, as a real one is: pages call getCapabilities() on a
+  // videoinput and check its type. The native getters read internal slots this object does not
+  // have, so every field is an own property shadowing them.
+  const cameraInfo = () => {
+    const proto = (window.InputDeviceInfo || window.MediaDeviceInfo || Object).prototype;
+    const camera = Object.create(proto);
+    const fields = { deviceId: DEVICE_ID, groupId: DEVICE_ID, kind: 'videoinput', label: LABEL };
+    for (const [name, value] of Object.entries(fields)) {
+      Object.defineProperty(camera, name, { value, enumerable: true });
+    }
+    Object.defineProperty(camera, 'getCapabilities', { value: deviceCapabilities });
+    Object.defineProperty(camera, 'toJSON', { value: () => ({ ...fields }) });
+    return camera;
+  };
+  // The logo is the only camera the page is offered. A real one listed beside it could be picked
+  // by its id, and a request for it cannot be met: the bot's picture is the logo.
+  md.enumerateDevices = async () => {
+    const devices = (await enumerate()).filter((d) => d.kind !== 'videoinput');
+    return [...devices, cameraInfo()];
+  };
+  // One canvas and one redraw timer for the whole page, started on first use and never stopped.
+  // A canvas stream only emits a frame when the canvas is drawn on, so the redraw is what keeps
+  // every track live, copies of a stopped track included. Redrawing a frame this small a few
+  // times a second costs too little to be worth counting users.
+  let frames = null;
+  const logoCanvas = () => {
+    if (!frames) {
+      frames = bitmap.then((image) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const g = canvas.getContext('2d');
+        const draw = () => g.drawImage(image, 0, 0);
+        draw();
+        setInterval(draw, Math.round(1000 / FPS));
+        return canvas;
+      });
+    }
+    return frames;
+  };
+  // A page matches a track to the camera it chose by the track's deviceId, capabilities or label.
+  // Copies are new track objects, so the same identity is put on them too, however deep the
+  // copying goes.
+  const asLogoCamera = (track) => {
+    const settings = track.getSettings.bind(track);
+    track.getSettings = () => ({ ...settings(), deviceId: DEVICE_ID, groupId: DEVICE_ID });
+    const capabilities = track.getCapabilities ? track.getCapabilities.bind(track) : () => ({});
+    track.getCapabilities = () => ({ ...capabilities(), deviceId: DEVICE_ID, groupId: DEVICE_ID });
+    const constraints = track.getConstraints.bind(track);
+    track.getConstraints = () => ({ ...constraints(), deviceId: DEVICE_ID });
+    Object.defineProperty(track, 'label', { get: () => LABEL, configurable: true });
+    const clone = track.clone.bind(track);
+    track.clone = () => asLogoCamera(clone());
+    return track;
+  };
+  // Copying a stream copies its tracks natively, without going through track.clone().
+  const withLogoCopies = (stream) => {
+    const clone = stream.clone.bind(stream);
+    stream.clone = () => {
+      const copy = clone();
+      copy.getVideoTracks().forEach(asLogoCamera);
+      return withLogoCopies(copy);
+    };
+    return stream;
+  };
+  // Every request gets a track of its own, so one caller stopping its track ends no one else's.
+  const logoTrack = async () => asLogoCamera((await logoCanvas()).captureStream(FPS).getVideoTracks()[0]);
+  // The device ids a request insists on, or null when it names none or only prefers one.
+  const exactDeviceIds = (video) => {
+    const id = video && typeof video === 'object' ? video.deviceId : undefined;
+    const exact = id && typeof id === 'object' && !Array.isArray(id) ? id.exact : undefined;
+    return exact === undefined ? null : [].concat(exact);
+  };
+  // A request for video fails the way a camera fails, so the page can tell what went wrong:
+  // over-constrained when it insists on another device, unreadable when the logo cannot be drawn.
+  // The frame has one size and rate, so width, height and frameRate constraints are not applied:
+  // a page that asks for 720p gets the logo frame rather than no camera.
+  md.getUserMedia = async (constraints) => {
+    if (!constraints || !constraints.video) return getUserMedia(constraints);
+    const wanted = exactDeviceIds(constraints.video);
+    if (wanted && !wanted.includes(DEVICE_ID)) throw new OverconstrainedError('deviceId', 'Requested device not found');
+    // The logo before the microphone: a request that fails here has opened nothing to leave open.
+    let video;
+    try {
+      video = await logoTrack();
+    } catch (error) {
+      throw new DOMException('Could not start video source', 'NotReadableError');
+    }
+    let stream;
+    try {
+      stream = constraints.audio ? await getUserMedia({ audio: constraints.audio }) : new MediaStream();
+    } catch (error) {
+      video.stop();
+      throw error;
+    }
+    stream.addTrack(video);
+    return withLogoCopies(stream);
+  };
+})();`;
+}
+
+/**
+ * The init script to install for a meeting on this platform, or null when it gets no logo camera.
+ * A logo file that cannot be read means no camera, never a failed launch: the join then reports
+ * that the pre-join screen offers no camera, and the bot joins without a picture.
+ */
+export function loadLogoCameraInitScript(
+  platform: Platform,
+  env: NodeJS.ProcessEnv = process.env,
+  imagePath: string = DEFAULT_LOGO_CAMERA_IMAGE,
+  warn: (m: string) => void = (m) => console.warn(m),
+): string | null {
+  if (!keepsCameraOnForLogo(platform, env)) return null;
+  let png: Buffer;
+  try {
+    png = readFileSync(imagePath);
+  } catch (error) {
+    warn(`[LogoCamera] logo image ${imagePath} unreadable, joining without a camera: ${(error as Error).message}`);
+    return null;
+  }
+  return logoCameraInitScript(png);
+}
