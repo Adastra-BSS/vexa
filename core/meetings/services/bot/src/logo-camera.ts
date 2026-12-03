@@ -5,8 +5,8 @@
  * An anonymous Teams guest has no profile picture; the only image it can show is a video stream.
  * Chromium's --use-fake-device-for-media-stream would supply a camera but also replaces the
  * microphone with a tone generator, breaking the PulseAudio virtual_mic the speak path uses. So
- * only the camera is faked, in the page: enumerateDevices gains one videoinput, and a getUserMedia
- * call that asks for video gets a canvas track of the logo added to the real audio.
+ * only the camera is faked, in the page: enumerateDevices offers one videoinput, the logo, and a
+ * getUserMedia call that asks for video gets a canvas track of the logo added to the real audio.
  *
  * A still image needs few pixels and frames: 640x360 at 5 fps cost about a third of the CPU of
  * 1280x720 at 15 fps in a live Teams measurement.
@@ -40,11 +40,15 @@ export function logoCameraInitScript(png: Buffer, fps: number = LOGO_CAMERA_FPS)
   const FPS = ${Number(fps)};
   const bytes = Uint8Array.from(atob(PNG_BASE64), (c) => c.charCodeAt(0));
   const bitmap = createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+  // An image that cannot be decoded is reported to whoever asks for the camera; without a handler
+  // here it would also surface in the page as an unhandled rejection before anyone has asked.
+  bitmap.catch(() => {});
   const enumerate = md.enumerateDevices.bind(md);
   const getUserMedia = md.getUserMedia.bind(md);
+  // The logo is the only camera the page is offered. A real one listed beside it could be picked
+  // by its id, and a request for it cannot be met: the bot's picture is the logo.
   md.enumerateDevices = async () => {
-    const devices = await enumerate();
-    if (devices.some((d) => d.kind === 'videoinput')) return devices;
+    const devices = (await enumerate()).filter((d) => d.kind !== 'videoinput');
     const camera = { deviceId: DEVICE_ID, groupId: DEVICE_ID, kind: 'videoinput', label: 'Camera' };
     camera.toJSON = () => ({ ...camera });
     return [...devices, camera];
@@ -90,10 +94,35 @@ export function logoCameraInitScript(png: Buffer, fps: number = LOGO_CAMERA_FPS)
   };
   // Every request gets a track of its own, so one caller stopping its track ends no one else's.
   const logoTrack = async () => asLogoCamera((await logoCanvas()).captureStream(FPS).getVideoTracks()[0]);
+  // The device ids a request insists on, or null when it names none or only prefers one.
+  const exactDeviceIds = (video) => {
+    const id = video && typeof video === 'object' ? video.deviceId : undefined;
+    const exact = id && typeof id === 'object' && !Array.isArray(id) ? id.exact : undefined;
+    return exact === undefined ? null : [].concat(exact);
+  };
+  // A request for video fails the way a camera fails, so the page can tell what went wrong:
+  // over-constrained when it insists on another device, unreadable when the logo cannot be drawn.
+  // The frame has one size and rate, so width, height and frameRate constraints are not applied:
+  // a page that asks for 720p gets the logo frame rather than no camera.
   md.getUserMedia = async (constraints) => {
     if (!constraints || !constraints.video) return getUserMedia(constraints);
-    const stream = constraints.audio ? await getUserMedia({ audio: constraints.audio }) : new MediaStream();
-    stream.addTrack(await logoTrack());
+    const wanted = exactDeviceIds(constraints.video);
+    if (wanted && !wanted.includes(DEVICE_ID)) throw new OverconstrainedError('deviceId', 'Requested device not found');
+    // The logo before the microphone: a request that fails here has opened nothing to leave open.
+    let video;
+    try {
+      video = await logoTrack();
+    } catch (error) {
+      throw new DOMException('Could not start video source', 'NotReadableError');
+    }
+    let stream;
+    try {
+      stream = constraints.audio ? await getUserMedia({ audio: constraints.audio }) : new MediaStream();
+    } catch (error) {
+      video.stop();
+      throw error;
+    }
+    stream.addTrack(video);
     return withLogoCopies(stream);
   };
 })();`;

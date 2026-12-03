@@ -17,7 +17,10 @@ import {
   LOGO_CAMERA_FPS,
   loadLogoCameraInitScript,
   logoCameraEnabled,
+  logoCameraInitScript,
 } from './logo-camera.js';
+
+type Page = ReturnType<BrowserContext['pages']>[number];
 
 let failed = 0;
 const check = (name: string, cond: boolean, detail = ''): void => {
@@ -165,9 +168,152 @@ async function browserCases(): Promise<void> {
   }
 }
 
+/**
+ * Stands in for the machine's devices, installed before the logo camera so the camera wraps it:
+ * the microphone is a Web Audio track (no device needed, and every track handed out is kept so a
+ * leak can be counted), a request for video fails as it does with no camera attached, the device
+ * list carries one real camera, and stops of video tracks are counted.
+ */
+const DEVICE_STUB = `(() => {
+  const md = navigator.mediaDevices;
+  const probe = (window.__devices = { mics: [], videoStops: 0, failAudio: false });
+  md.getUserMedia = async (constraints) => {
+    if (constraints && constraints.video) throw new DOMException('Requested device not found', 'NotFoundError');
+    if (probe.failAudio) throw new DOMException('Permission denied', 'NotAllowedError');
+    const stream = new AudioContext().createMediaStreamDestination().stream;
+    probe.mics.push(...stream.getAudioTracks());
+    return stream;
+  };
+  const stop = MediaStreamTrack.prototype.stop;
+  MediaStreamTrack.prototype.stop = function () {
+    if (this.kind === 'video') probe.videoStops++;
+    return stop.call(this);
+  };
+  const enumerate = md.enumerateDevices.bind(md);
+  md.enumerateDevices = async () => [
+    ...(await enumerate()),
+    { deviceId: 'real-camera', groupId: 'real', kind: 'videoinput', label: 'Built-in camera' },
+  ];
+})();`;
+
+/** A page with the device stub and then the given logo camera script; null where Chromium cannot launch. */
+async function stubbedPage(script: string): Promise<{ page: Page; close: () => Promise<void> } | null> {
+  const dataDir = mkdtempSync(join(tmpdir(), 'vexa-logo-camera-'));
+  let context: BrowserContext;
+  try {
+    ({ context } = await launchPersistentBrowser({ dataDir, args: ['--use-fake-ui-for-media-stream'], headless: true }));
+  } catch (error) {
+    console.log(`  SKIP headless Chromium unavailable: ${(error as Error).message.split('\n')[0]}`);
+    rmSync(dataDir, { recursive: true, force: true });
+    return null;
+  }
+  await context.addInitScript(DEVICE_STUB);
+  await context.addInitScript(script);
+  await context.route(ORIGIN, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>t</title>' }));
+  const page = context.pages()[0] ?? (await context.newPage());
+  await page.goto(ORIGIN);
+  return {
+    page,
+    close: async () => {
+      await context.close().catch(() => undefined);
+      rmSync(dataDir, { recursive: true, force: true });
+    },
+  };
+}
+
+/** What the camera does when a request cannot be met: it must fail as a camera would, and leave no microphone open. */
+async function failureCases(): Promise<void> {
+  console.log('requests that cannot be met');
+  const script = loadLogoCameraInitScript({ BOT_LOGO_CAMERA: 'true' });
+  if (!script) throw new Error('logo camera script missing');
+
+  const good = await stubbedPage(script);
+  if (!good) return;
+  try {
+    const result = await good.page.evaluate(async () => {
+      const probe = (window as any).__devices;
+      const cameras = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput').map((d) => d.deviceId);
+
+      let otherDevice = 'resolved';
+      let otherConstraint = '';
+      try {
+        await navigator.mediaDevices.getUserMedia({ audio: true, video: { deviceId: { exact: 'real-camera' } } });
+      } catch (error: any) {
+        otherDevice = error.name;
+        otherConstraint = error.constraint;
+      }
+      const micsAfterOtherDevice = probe.mics.filter((t: MediaStreamTrack) => t.readyState === 'live').length;
+
+      let logoDevice = 'rejected';
+      try {
+        const byId = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: 'vexa-logo-camera' } } });
+        const byList = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: ['real-camera', 'vexa-logo-camera'] } } });
+        const preferred = await navigator.mediaDevices.getUserMedia({ video: { deviceId: 'real-camera' } });
+        logoDevice = [byId, byList, preferred].map((s) => s.getVideoTracks()[0].getSettings().deviceId).join(',');
+      } catch (error: any) {
+        logoDevice = 'rejected ' + error.name;
+      }
+
+      probe.failAudio = true;
+      const videoStopsBefore = probe.videoStops;
+      let audioFailure = 'resolved';
+      try {
+        await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+      } catch (error: any) {
+        audioFailure = error.name;
+      }
+      return { cameras, otherDevice, otherConstraint, micsAfterOtherDevice, logoDevice, audioFailure, videoStops: probe.videoStops - videoStopsBefore };
+    });
+    check('the logo is the only camera listed, a real one included', result.cameras.join(',') === 'vexa-logo-camera', `got ${result.cameras}`);
+    check(
+      'another camera asked for by exact id is refused as over-constrained',
+      result.otherDevice === 'OverconstrainedError' && result.otherConstraint === 'deviceId',
+      `got ${result.otherDevice} on ${result.otherConstraint}`,
+    );
+    check('that refusal opens no microphone', result.micsAfterOtherDevice === 0, `got ${result.micsAfterOtherDevice} live`);
+    check(
+      'the logo camera is given by exact id, from a list of ids, and for a merely preferred id',
+      result.logoDevice === 'vexa-logo-camera,vexa-logo-camera,vexa-logo-camera',
+      `got ${result.logoDevice}`,
+    );
+    check('a microphone failure reaches the page as it is', result.audioFailure === 'NotAllowedError', `got ${result.audioFailure}`);
+    check('and the logo track made for that request is stopped', result.videoStops === 1, `got ${result.videoStops} stops`);
+  } finally {
+    await good.close();
+  }
+
+  // A logo image that cannot be decoded: every request for the camera must fail as an unreadable
+  // camera, however often the page retries, and never hold a microphone.
+  const broken = await stubbedPage(logoCameraInitScript(Buffer.from('not a png')));
+  if (!broken) return;
+  try {
+    const result = await broken.page.evaluate(async () => {
+      const probe = (window as any).__devices;
+      const errors: string[] = [];
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+          errors.push('resolved');
+        } catch (error: any) {
+          errors.push(error.name);
+        }
+      }
+      const liveMics = probe.mics.filter((t: MediaStreamTrack) => t.readyState === 'live').length;
+      const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => s.getAudioTracks().length, () => -1);
+      return { errors, liveMics, audioOnly };
+    });
+    check('an undecodable logo fails as an unreadable camera', result.errors.join(',') === 'NotReadableError,NotReadableError,NotReadableError', `got ${result.errors}`);
+    check('three failed requests leave no microphone open', result.liveMics === 0, `got ${result.liveMics} live`);
+    check('audio alone still works beside the broken camera', result.audioOnly === 1, `got ${result.audioOnly}`);
+  } finally {
+    await broken.close();
+  }
+}
+
 async function main(): Promise<void> {
   switchCases();
   await browserCases();
+  await failureCases();
   if (failed) {
     console.log(`\n${failed} check(s) failed`);
     process.exit(1);
