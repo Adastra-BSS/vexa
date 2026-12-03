@@ -615,7 +615,8 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
   // Voice-agent gate the page reads to decide whether to keep the mic hot (production parity).
   await context.addInitScript(`window.__vexa_voice_agent_enabled = ${!!inv.voiceAgentEnabled};`);
   // The logo camera (BOT_LOGO_CAMERA) must exist before the meeting page first queries devices.
-  const logoCamera = loadLogoCameraInitScript();
+  // Only where the join flow keeps the camera on for it; every other platform gets no camera.
+  const logoCamera = loadLogoCameraInitScript(inv.platform);
   if (logoCamera) await context.addInitScript(logoCamera);
   // Inject the page-side capture bundle on every navigation (defines window.VexaBrowserUtils).
   await context.addInitScript({ path: BROWSER_UTILS_PATH }).catch(() => {

@@ -42,14 +42,21 @@ function switchCases(): void {
   check('"true" is on', logoCameraEnabled({ BOT_LOGO_CAMERA: 'true' }));
   check('" TRUE " is on', logoCameraEnabled({ BOT_LOGO_CAMERA: ' TRUE ' }));
   check('"1" is off: only true turns it on', !logoCameraEnabled({ BOT_LOGO_CAMERA: '1' }));
-  check('off installs no script', loadLogoCameraInitScript({}) === null);
-  const script = loadLogoCameraInitScript({ BOT_LOGO_CAMERA: 'true' });
+  check('off installs no script', loadLogoCameraInitScript('teams', {}) === null);
+  const script = loadLogoCameraInitScript('teams', { BOT_LOGO_CAMERA: 'true' });
   check('on loads the shipped logo', !!script && script.includes(readFileSync(DEFAULT_LOGO_CAMERA_IMAGE).toString('base64')));
+  // The camera is installed where the join flow leaves it on for the logo: Teams and Meet.
+  // Elsewhere a camera in the device list would only change a pre-join screen whose join flow was
+  // written for a bot without one.
+  check('on installs the script for google_meet', !!loadLogoCameraInitScript('google_meet', { BOT_LOGO_CAMERA: 'true' }));
+  for (const platform of ['zoom', 'jitsi'] as const) {
+    check(`on installs no script for ${platform}`, loadLogoCameraInitScript(platform, { BOT_LOGO_CAMERA: 'true' }) === null);
+  }
 }
 
 async function browserCases(): Promise<void> {
   console.log('page');
-  const script = loadLogoCameraInitScript({ BOT_LOGO_CAMERA: 'true' });
+  const script = loadLogoCameraInitScript('teams', { BOT_LOGO_CAMERA: 'true' });
   if (!script) throw new Error('logo camera script missing');
   const expected = pngSize(readFileSync(DEFAULT_LOGO_CAMERA_IMAGE));
 
@@ -224,7 +231,7 @@ async function stubbedPage(script: string): Promise<{ page: Page; close: () => P
 /** What the camera does when a request cannot be met: it must fail as a camera would, and leave no microphone open. */
 async function failureCases(): Promise<void> {
   console.log('requests that cannot be met');
-  const script = loadLogoCameraInitScript({ BOT_LOGO_CAMERA: 'true' });
+  const script = loadLogoCameraInitScript('teams', { BOT_LOGO_CAMERA: 'true' });
   if (!script) throw new Error('logo camera script missing');
 
   const good = await stubbedPage(script);

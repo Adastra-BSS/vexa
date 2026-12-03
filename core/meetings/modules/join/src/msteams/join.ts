@@ -1,5 +1,6 @@
 import { Page } from "playwright";
 import { log, callJoiningCallback } from "../_host";
+import { keepsCameraOnForLogo } from "../shared/logo-camera";
 import { BotConfig } from "../_host";
 import {
   teamsContinueButtonSelectors,
@@ -210,7 +211,7 @@ export async function joinMicrosoftTeams(
   log("Step 3: Camera handling...");
   // With the logo camera (BOT_LOGO_CAMERA, installed by the bot's capture bridge) the camera is the
   // bot's picture and stays on; otherwise turn it off to be unobtrusive.
-  if ((process.env.BOT_LOGO_CAMERA || "").trim().toLowerCase() === "true") {
+  if (keepsCameraOnForLogo("teams")) {
     log("Camera left on: it shows the bot's logo");
   } else {
     try {

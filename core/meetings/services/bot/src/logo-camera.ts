@@ -2,7 +2,9 @@
  * A still logo as the bot's camera, so its video tile shows the logo instead of the platform's
  * default avatar (BOT_LOGO_CAMERA=true).
  *
- * An anonymous Teams guest has no profile picture; the only image it can show is a video stream.
+ * A guest in a Teams or Google Meet call has no profile picture; the only image it can show is a
+ * video stream. The script is installed for the platforms whose join flow then leaves the camera
+ * on (LOGO_CAMERA_PLATFORMS in @vexa/join), and for no other.
  * Chromium's --use-fake-device-for-media-stream would supply a camera but also replaces the
  * microphone with a tone generator, breaking the PulseAudio virtual_mic the speak path uses. So
  * only the camera is faked, in the page: enumerateDevices offers one videoinput, the logo, and a
@@ -14,6 +16,8 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LOGO_CAMERA_PLATFORMS, keepsCameraOnForLogo, logoCameraEnabled } from '@vexa/join';
+import type { Platform } from './config.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -22,9 +26,9 @@ export const DEFAULT_LOGO_CAMERA_IMAGE = resolve(HERE, '../assets/logo-camera.pn
 
 export const LOGO_CAMERA_FPS = 5;
 
-export function logoCameraEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return (env.BOT_LOGO_CAMERA || '').trim().toLowerCase() === 'true';
-}
+// The switch and the platforms it acts on belong to the join flows, which have to leave the camera
+// on wherever this script installs one; both are read from there so the two cannot disagree.
+export { LOGO_CAMERA_PLATFORMS, logoCameraEnabled };
 
 /**
  * The init script for a PNG. The image travels inside the script as base64 and is decoded with
@@ -128,11 +132,12 @@ export function logoCameraInitScript(png: Buffer, fps: number = LOGO_CAMERA_FPS)
 })();`;
 }
 
-/** The init script to install, or null when the logo camera is off. */
+/** The init script to install for a meeting on this platform, or null when it gets no logo camera. */
 export function loadLogoCameraInitScript(
+  platform: Platform,
   env: NodeJS.ProcessEnv = process.env,
   imagePath: string = DEFAULT_LOGO_CAMERA_IMAGE,
 ): string | null {
-  if (!logoCameraEnabled(env)) return null;
+  if (!keepsCameraOnForLogo(platform, env)) return null;
   return logoCameraInitScript(readFileSync(imagePath));
 }

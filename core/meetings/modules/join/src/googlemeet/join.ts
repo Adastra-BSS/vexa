@@ -14,6 +14,7 @@ import {
 import { HumanizedInteractor, MOCAP_LIBRARY } from "./humanized";
 import { AdmissionError } from "../shared/admission";
 import { resolveBotUiLocale } from "../browser-args";
+import { keepsCameraOnForLogo } from "../shared/logo-camera";
 
 /** Thrown when authenticated mode detects a signed-out browser profile. Extends AdmissionError so
  *  the JoinDriver's single `instanceof` catch maps the typed `auth_session_missing` outcome to a
@@ -355,6 +356,55 @@ export async function withMeetLinkRetry<T>(
   }
 }
 
+/** What the lobby's camera step did; see settleMeetLobbyCamera. */
+export type MeetLobbyCamera = "turned-off" | "already-off" | "left-on" | "turned-on" | "no-camera";
+
+/**
+ * The lobby's camera, before the join is clicked. Normally the bot turns it off to be unobtrusive.
+ * With the logo camera on for Meet (BOT_LOGO_CAMERA) the camera is the bot's picture: it is left
+ * on, and turned on where Meet opened the lobby with it off. Never throws - a lobby without the
+ * control is an outcome, and the join goes on either way.
+ */
+export async function settleMeetLobbyCamera(
+  page: Pick<Page, "waitForSelector">,
+  click: (handle: ElementHandle<Element>, label: string) => Promise<void>,
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<MeetLobbyCamera> {
+  if (!keepsCameraOnForLogo("google_meet", env)) {
+    try {
+      const handle = await page.waitForSelector(googleCameraButtonSelectors[0], { timeout: timeoutMs });
+      if (handle) {
+        await click(handle as ElementHandle<Element>, "camera");
+        log("Camera turned off.");
+        return "turned-off";
+      }
+    } catch (e) {
+      // No "Turn off camera" control within the wait: the camera is off already, or there is none.
+    }
+    log("Camera already off or not found.");
+    return "already-off";
+  }
+  try {
+    // Either state of the control: its label says which one the lobby is in.
+    const handle = await page.waitForSelector(googleCameraButtonSelectors.join(", "), { timeout: Math.max(timeoutMs, 3000) });
+    const label = (await handle?.getAttribute("aria-label")) || "";
+    if (handle && label.includes("Turn on camera")) {
+      await click(handle as ElementHandle<Element>, "camera");
+      log("Camera turned on: it shows the bot's logo.");
+      return "turned-on";
+    }
+    if (handle) {
+      log("Camera left on: it shows the bot's logo.");
+      return "left-on";
+    }
+  } catch (e) {
+    // Falls through to the report below.
+  }
+  log("Logo camera is on but the lobby shows no camera control; joining without a picture.");
+  return "no-camera";
+}
+
 export async function joinGoogleMeeting(
   page: Page,
   meetingUrl: string,
@@ -445,7 +495,7 @@ export async function joinGoogleMeeting(
     await page.screenshot({ path: '/app/storage/screenshots/bot-checkpoint-auth-lobby.png', fullPage: true });
     log("📸 Diagnostic screenshot: auth lobby state");
 
-    // Mute mic and camera if visible
+    // Mute the mic, and settle the camera, if visible
     try {
       const micHandle = await page.waitForSelector(googleMicrophoneButtonSelectors[0], { timeout: 3000 });
       if (micHandle) { await clickHandle(micHandle, "microphone"); log("Microphone muted."); }
@@ -453,12 +503,7 @@ export async function joinGoogleMeeting(
       log("Microphone already muted or not found.");
     }
 
-    try {
-      const cameraHandle = await page.waitForSelector(googleCameraButtonSelectors[0], { timeout: 3000 });
-      if (cameraHandle) { await clickHandle(cameraHandle, "camera"); log("Camera turned off."); }
-    } catch (e) {
-      log("Camera already off or not found.");
-    }
+    await settleMeetLobbyCamera(page, clickHandle, 3000);
 
     // Authenticated lobby: one primary CTA — "Join now" (standard join),
     // "Switch here" (same account already in the call) or "Ask to join"
@@ -520,7 +565,7 @@ export async function joinGoogleMeeting(
 
     await fillField(nameHandle!, nameFieldSelector, botName, "name");
 
-    // Mute mic and camera if available
+    // Mute the mic, and settle the camera, if available
     try {
       const micHandle = await page.waitForSelector(googleMicrophoneButtonSelectors[0], { timeout: 1000 });
       if (micHandle) await clickHandle(micHandle, "microphone");
@@ -528,12 +573,7 @@ export async function joinGoogleMeeting(
       log("Microphone already muted or not found.");
     }
 
-    try {
-      const cameraHandle = await page.waitForSelector(googleCameraButtonSelectors[0], { timeout: 1000 });
-      if (cameraHandle) await clickHandle(cameraHandle, "camera");
-    } catch (e) {
-      log("Camera already off or not found.");
-    }
+    await settleMeetLobbyCamera(page, clickHandle, 1000);
 
     const { handle: joinHandle } = await waitForLobbyCta(
       page,
