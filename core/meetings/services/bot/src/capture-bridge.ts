@@ -647,6 +647,58 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
     });
   })();`).catch(() => { /* never fatal at launch */ });
 
+  // Which media path the platform chose, read off the WebRTC APIs it calls rather than its own
+  // logs: Teams' newer stack builds peer connections with encodedInsertableStreams and pulls
+  // encoded frames off each receiver (createEncodedStreams / RTCRtpScriptTransform) to decode them
+  // in WASM, and logs nothing when that works. The frame line says whether this page has
+  // SharedArrayBuffer at all, which that decoder needs. Installed before the remote-audio hook so
+  // the hook wraps this proxy, not the other way round. Capped so a long call cannot flood stdout.
+  await context.addInitScript(`(() => {
+    if (window.__vexaMediaPathProbe) return;
+    window.__vexaMediaPathProbe = true;
+    var left = 60;
+    var say = function (m) { if (left-- > 0) { try { console.log('[vexabrowser] media-path ' + m); } catch (e) {} } };
+    var isTop = false; try { isTop = window.top === window; } catch (e) {}
+    say('frame top=' + isTop + ' path=' + location.pathname + ' coi=' + self.crossOriginIsolated + ' sab=' + typeof SharedArrayBuffer);
+    var kindOf = function (x) { try { return (x && x.track && x.track.kind) || '?'; } catch (e) { return '?'; } };
+    if (typeof window.RTCPeerConnection === 'function') {
+      window.RTCPeerConnection = new Proxy(window.RTCPeerConnection, { construct: function (t, a, nt) {
+        var c = a && a[0];
+        say('peerconnection encodedInsertableStreams=' + !!(c && c.encodedInsertableStreams));
+        return Reflect.construct(t, a, nt);
+      } });
+    }
+    if (typeof window.RTCRtpScriptTransform === 'function') {
+      window.RTCRtpScriptTransform = new Proxy(window.RTCRtpScriptTransform, { construct: function (t, a, nt) {
+        var o = ''; try { o = JSON.stringify(a && a[1]).slice(0, 160); } catch (e) {}
+        say('script-transform options=' + o);
+        return Reflect.construct(t, a, nt);
+      } });
+    }
+    ['RTCRtpReceiver', 'RTCRtpSender'].forEach(function (n) {
+      var p = window[n] && window[n].prototype;
+      if (!p) return;
+      if (typeof p.createEncodedStreams === 'function') {
+        var ces = p.createEncodedStreams;
+        p.createEncodedStreams = function () { say(n + '.createEncodedStreams kind=' + kindOf(this)); return ces.apply(this, arguments); };
+      }
+      var d = Object.getOwnPropertyDescriptor(p, 'transform');
+      if (d && d.set) {
+        Object.defineProperty(p, 'transform', { configurable: true, enumerable: d.enumerable, get: d.get,
+          set: function (v) { say(n + '.transform set kind=' + kindOf(this)); return d.set.call(this, v); } });
+      }
+    });
+    if (window.AudioWorklet && AudioWorklet.prototype.addModule) {
+      var am = AudioWorklet.prototype.addModule;
+      AudioWorklet.prototype.addModule = function (url) {
+        var u = String(url).slice(0, 120);
+        var r = am.apply(this, arguments);
+        r.then(function () { say('audioworklet ok ' + u); }, function (e) { say('audioworklet failed ' + u + ' ' + e); });
+        return r;
+      };
+    }
+  })();`).catch(() => { /* never fatal at launch */ });
+
   // Zoom/Teams expose NO per-participant <audio> in the DOM — install the WebRTC hook so each
   // remote audio track is mirrored into a hidden <audio> element (→ __vexaCapturedRemoteAudioStreams)
   // the mixed lane combines. Jitsi rides the same hook: its remote audio also arrives as WebRTC
