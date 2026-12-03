@@ -38,54 +38,63 @@ check('Zoom never does', !keepsCameraOnForLogo('zoom', ON));
 check('Jitsi never does', !keepsCameraOnForLogo('jitsi', ON));
 check('nothing does with the switch off', !keepsCameraOnForLogo('teams', {}) && !keepsCameraOnForLogo('google_meet', {}));
 
-/** A Meet lobby whose camera control carries this aria-label, or none when the label is null. */
-function lobby(cameraLabel: string | null): { page: any; clicks: string[] } {
+/**
+ * A Meet lobby whose camera control carries this aria-label, or none when the label is null.
+ * Its click flips the label between "Turn on camera" and "Turn off camera", unless it is stuck.
+ */
+function lobby(cameraLabel: string | null, stuck = false): { page: any; clicks: string[]; click: (h: unknown, label: string) => Promise<void> } {
+  const state = { label: cameraLabel };
   const clicks: string[] = [];
-  const handle = { getAttribute: async (name: string) => (name === 'aria-label' ? cameraLabel : null) };
+  const handle = { getAttribute: async (name: string) => (name === 'aria-label' ? state.label : null) };
   const page = {
     waitForSelector: async (selector: string) => {
       const wanted = selector.split(',').map((part) => part.trim());
       const present =
-        cameraLabel !== null &&
+        state.label !== null &&
         wanted.some((part) => {
           const match = part.match(/aria-label\*="([^"]+)"/);
-          return !!match && cameraLabel.includes(match[1]);
+          return !!match && state.label!.includes(match[1]);
         });
       if (!present) throw new Error(`Timeout waiting for ${selector}`);
       return handle;
     },
   };
-  return { page, clicks };
+  const click = async (_handle: unknown, label: string) => {
+    clicks.push(label);
+    if (stuck || state.label === null) return;
+    state.label = state.label.includes('Turn on') ? state.label.replace('Turn on', 'Turn off') : state.label.replace('Turn off', 'Turn on');
+  };
+  return { page, clicks, click };
 }
 
 async function meetCases(): Promise<void> {
   console.log('Meet lobby camera');
-  const click = (clicks: string[]) => async (_handle: unknown, label: string) => {
-    clicks.push(label);
-  };
-
   let l = lobby('Turn off camera');
-  let outcome = await settleMeetLobbyCamera(l.page, click(l.clicks), 50, {});
+  let outcome = await settleMeetLobbyCamera(l.page, l.click, 50, {});
   check('switch off, camera on: it is turned off', outcome === 'turned-off' && l.clicks.join() === 'camera', `got ${outcome}, clicks ${l.clicks}`);
 
   l = lobby('Turn on camera');
-  outcome = await settleMeetLobbyCamera(l.page, click(l.clicks), 50, {});
+  outcome = await settleMeetLobbyCamera(l.page, l.click, 50, {});
   check('switch off, camera already off: nothing is clicked', outcome === 'already-off' && l.clicks.length === 0, `got ${outcome}, clicks ${l.clicks}`);
 
   l = lobby(null);
-  outcome = await settleMeetLobbyCamera(l.page, click(l.clicks), 50, {});
+  outcome = await settleMeetLobbyCamera(l.page, l.click, 50, {});
   check('switch off, no camera control: nothing is clicked', outcome === 'already-off' && l.clicks.length === 0, `got ${outcome}, clicks ${l.clicks}`);
 
   l = lobby('Turn off camera');
-  outcome = await settleMeetLobbyCamera(l.page, click(l.clicks), 50, ON);
+  outcome = await settleMeetLobbyCamera(l.page, l.click, 50, ON);
   check('switch on, camera on: it is left on', outcome === 'left-on' && l.clicks.length === 0, `got ${outcome}, clicks ${l.clicks}`);
 
   l = lobby('Turn on camera');
-  outcome = await settleMeetLobbyCamera(l.page, click(l.clicks), 50, ON);
+  outcome = await settleMeetLobbyCamera(l.page, l.click, 50, ON);
   check('switch on, camera off: it is turned on', outcome === 'turned-on' && l.clicks.join() === 'camera', `got ${outcome}, clicks ${l.clicks}`);
 
+  l = lobby('Turn on camera', true);
+  outcome = await settleMeetLobbyCamera(l.page, l.click, 50, ON);
+  check('switch on, the click does not take: reported as still off', outcome === 'stayed-off' && l.clicks.join() === 'camera', `got ${outcome}, clicks ${l.clicks}`);
+
   l = lobby(null);
-  outcome = await settleMeetLobbyCamera(l.page, click(l.clicks), 50, ON);
+  outcome = await settleMeetLobbyCamera(l.page, l.click, 50, ON);
   check('switch on, no camera control: reported, nothing clicked', outcome === 'no-camera' && l.clicks.length === 0, `got ${outcome}, clicks ${l.clicks}`);
 
   check(

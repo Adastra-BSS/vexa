@@ -10,6 +10,9 @@
 /** The platforms whose join flow leaves the camera on for the logo. */
 export const LOGO_CAMERA_PLATFORMS: readonly string[] = ["teams", "google_meet"];
 
+/** How long a join waits for the camera control to show the camera on after clicking it. */
+export const LOGO_CAMERA_START_TIMEOUT_MS = 5000;
+
 /** True only for "true" (any case, surrounding spaces ignored): a deployment switch, not a truthy value. */
 export function logoCameraEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return (env.BOT_LOGO_CAMERA || "").trim().toLowerCase() === "true";

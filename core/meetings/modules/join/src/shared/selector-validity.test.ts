@@ -18,10 +18,10 @@
  * LANE 1 — Playwright (locator) arrays. HOW: playwright-core's own selector
  * parser (`iso.parseSelector` from its `lib/coreBundle` export) runs the exact
  * parse the live locator path runs before touching the page, and every part's
- * engine name must be one the shipped injected script registers. Since 1.62 the
- * server's `Selectors` class is bundled away, and the parser alone accepts any
- * engine name (`text*=` included), so the engine names are read from the same
- * bundle: the gate stays tied to the engine version this module ships with.
+ * engine name must be one the shipped injected script registers. The parser
+ * alone accepts any engine name (`text*=` included), so the engine names are
+ * read from the same bundle: the gate stays tied to the engine version this
+ * module ships with.
  * playwright-core is resolved THROUGH the declared `playwright` dependency.
  * SCOPE: exported arrays whose name ends in `Selectors`
  * or `Indicators`. `*Texts` / `*ClassNames` exports are raw strings consumed
@@ -54,14 +54,23 @@ const coreDir = path.dirname(
 );
 const coreBundlePath = path.join(coreDir, 'lib', 'coreBundle.js');
 const { iso } = require(coreBundlePath);
-// The injected script registers each engine as `this._engines.set("<name>", ...)`; the bundle keeps
-// that source as text, escaped quotes included.
-const knownEngines = new Set(
-  Array.from(
-    fs.readFileSync(coreBundlePath, 'utf8').matchAll(/_engines\.set\(\\?"([^"\\]+)/g),
-    (m) => m[1],
-  ),
+// The injected script registers each locator engine as `this._engines.set("<name>", ...)`, one
+// call after another. The bundle has other `_engines` maps too - the selector evaluator's CSS
+// pseudo-classes (`:near`, `:is`, ...) are registered the same way - and those names are no
+// locator engine. So the registrations are grouped into runs of adjacent calls, and only the run
+// that registers `css` is the injected script's.
+const engineRegistrations = Array.from(
+  fs.readFileSync(coreBundlePath, 'utf8').matchAll(/_engines\.set\(\\?"([^"\\]+)/g),
+  (m) => ({ name: m[1], at: m.index ?? 0 }),
 );
+const REGISTRATION_RUN_GAP = 2000;
+const registrationRuns: string[][] = [];
+for (const [i, reg] of engineRegistrations.entries()) {
+  const previous = engineRegistrations[i - 1];
+  if (!previous || reg.at - previous.at > REGISTRATION_RUN_GAP) registrationRuns.push([]);
+  registrationRuns[registrationRuns.length - 1].push(reg.name);
+}
+const knownEngines = new Set(registrationRuns.find((run) => run.includes('css')) ?? []);
 const validator = {
   parseSelector(sel: string): void {
     for (const part of iso.parseSelector(sel).parts) {
@@ -109,20 +118,23 @@ if (arrays < 10 || checked < 100) {
 
 // Self-check: the engine names come from bundle text, so a Playwright release that renames the
 // registration would leave the set empty and reject everything, or a looser read would accept a
-// dead engine. Both ends are pinned: the core engines are known, and `text*=` is refused.
+// dead engine. Both ends are pinned: the core engines are known, and `text*=` and the CSS
+// pseudo-class `near=` are refused.
 const coreEngines = ['css', 'text', 'xpath', 'role', 'nth', 'visible', 'internal:has-text'];
 const missingEngines = coreEngines.filter((name) => !knownEngines.has(name));
-let deadEngineRefused = false;
-try {
-  validator.parseSelector('text*="x"');
-} catch {
-  deadEngineRefused = true;
-}
-if (missingEngines.length || !deadEngineRefused) {
+const acceptedDeadEngines = ['text*="x"', 'near="x"'].filter((sel) => {
+  try {
+    validator.parseSelector(sel);
+    return true;
+  } catch {
+    return false;
+  }
+});
+if (missingEngines.length || acceptedDeadEngines.length) {
   gateBroken = true;
   console.log(
     `  \x1b[31mFAIL\x1b[0m gate self-check: engines read from ${coreBundlePath} ` +
-    (missingEngines.length ? `lack ${missingEngines.join(', ')}` : 'accept the dead engine text*') +
+    (missingEngines.length ? `lack ${missingEngines.join(', ')}` : `accept the dead engine selectors ${acceptedDeadEngines.join(', ')}`) +
     ' — did playwright-core change how it registers engines?',
   );
 }

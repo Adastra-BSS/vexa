@@ -14,7 +14,7 @@ import {
 import { HumanizedInteractor, MOCAP_LIBRARY } from "./humanized";
 import { AdmissionError } from "../shared/admission";
 import { resolveBotUiLocale } from "../browser-args";
-import { keepsCameraOnForLogo } from "../shared/logo-camera";
+import { LOGO_CAMERA_START_TIMEOUT_MS, keepsCameraOnForLogo } from "../shared/logo-camera";
 
 /** Thrown when authenticated mode detects a signed-out browser profile. Extends AdmissionError so
  *  the JoinDriver's single `instanceof` catch maps the typed `auth_session_missing` outcome to a
@@ -357,13 +357,16 @@ export async function withMeetLinkRetry<T>(
 }
 
 /** What the lobby's camera step did; see settleMeetLobbyCamera. */
-export type MeetLobbyCamera = "turned-off" | "already-off" | "left-on" | "turned-on" | "no-camera";
+export type MeetLobbyCamera = "turned-off" | "already-off" | "left-on" | "turned-on" | "stayed-off" | "no-camera";
+
+// The control in its on state: the labels that offer to turn the camera off.
+const MEET_CAMERA_ON_SELECTOR = googleCameraButtonSelectors.filter((s) => s.includes("Turn off camera")).join(", ");
 
 /**
  * The lobby's camera, before the join is clicked. Normally the bot turns it off to be unobtrusive.
  * With the logo camera on for Meet (BOT_LOGO_CAMERA) the camera is the bot's picture: it is left
- * on, and turned on where Meet opened the lobby with it off. Never throws - a lobby without the
- * control is an outcome, and the join goes on either way.
+ * on, and turned on where Meet opened the lobby with it off, and the log says which. Never throws
+ * - a lobby without the control is an outcome, and the join goes on either way.
  */
 export async function settleMeetLobbyCamera(
   page: Pick<Page, "waitForSelector">,
@@ -385,24 +388,32 @@ export async function settleMeetLobbyCamera(
     log("Camera already off or not found.");
     return "already-off";
   }
+  let handle: ElementHandle<Element> | null;
   try {
     // Either state of the control: its label says which one the lobby is in.
-    const handle = await page.waitForSelector(googleCameraButtonSelectors.join(", "), { timeout: Math.max(timeoutMs, 3000) });
-    const label = (await handle?.getAttribute("aria-label")) || "";
-    if (handle && label.includes("Turn on camera")) {
-      await click(handle as ElementHandle<Element>, "camera");
-      log("Camera turned on: it shows the bot's logo.");
-      return "turned-on";
-    }
-    if (handle) {
+    handle = await page.waitForSelector(googleCameraButtonSelectors.join(", "), { timeout: Math.max(timeoutMs, 3000) });
+  } catch (e) {
+    handle = null;
+  }
+  if (!handle) {
+    log("Logo camera is on but the lobby shows no camera control; joining without a picture.");
+    return "no-camera";
+  }
+  try {
+    const label = (await handle.getAttribute("aria-label")) || "";
+    if (!label.includes("Turn on camera")) {
       log("Camera left on: it shows the bot's logo.");
       return "left-on";
     }
+    await click(handle as ElementHandle<Element>, "camera");
+    // Meet relabels the control only once the camera has started.
+    await page.waitForSelector(MEET_CAMERA_ON_SELECTOR, { timeout: LOGO_CAMERA_START_TIMEOUT_MS });
+    log("Camera turned on: it shows the bot's logo.");
+    return "turned-on";
   } catch (e) {
-    // Falls through to the report below.
+    log("Logo camera is on but the lobby camera stayed off after a click; joining without a picture.");
+    return "stayed-off";
   }
-  log("Logo camera is on but the lobby shows no camera control; joining without a picture.");
-  return "no-camera";
 }
 
 export async function joinGoogleMeeting(

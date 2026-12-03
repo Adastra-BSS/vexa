@@ -294,6 +294,9 @@ runtime:
   # empty) nudges the pointer every minute and reopens the chat pane every five minutes; "nudge"
   # or "refresh" runs one of them; "off" none.
   chatKeepalive: ""
+  # "true": a Teams or Google Meet bot shows a still logo as its camera instead of joining with the
+  # camera off. Empty or anything else keeps it off.
+  logoCamera: ""
   # Requests/limits stamped onto every SPAWNED bot Pod (emitted as both requests AND limits).
   # Empty = no resources block, today's behaviour - but then a dedicated bot pool's cluster
   # autoscaler has nothing to scale on and every bot bin-packs onto one node. The memory limit

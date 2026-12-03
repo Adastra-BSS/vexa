@@ -49,18 +49,42 @@ export function logoCameraInitScript(png: Buffer, fps: number = LOGO_CAMERA_FPS)
   bitmap.catch(() => {});
   const enumerate = md.enumerateDevices.bind(md);
   const getUserMedia = md.getUserMedia.bind(md);
+  const LABEL = 'Camera';
+  // The frame size, known once the logo is decoded; the camera's capabilities report it.
+  let size = null;
+  bitmap.then((image) => { size = { width: image.width, height: image.height }; }, () => {});
+  const range = (value) => ({ min: value, max: value });
+  const deviceCapabilities = () => ({
+    deviceId: DEVICE_ID,
+    groupId: DEVICE_ID,
+    facingMode: [],
+    ...(size ? { width: range(size.width), height: range(size.height), aspectRatio: range(size.width / size.height) } : {}),
+    frameRate: range(FPS),
+  });
+  // The camera entry is an InputDeviceInfo, as a real one is: pages call getCapabilities() on a
+  // videoinput and check its type. The native getters read internal slots this object does not
+  // have, so every field is an own property shadowing them.
+  const cameraInfo = () => {
+    const proto = (window.InputDeviceInfo || window.MediaDeviceInfo || Object).prototype;
+    const camera = Object.create(proto);
+    const fields = { deviceId: DEVICE_ID, groupId: DEVICE_ID, kind: 'videoinput', label: LABEL };
+    for (const [name, value] of Object.entries(fields)) {
+      Object.defineProperty(camera, name, { value, enumerable: true });
+    }
+    Object.defineProperty(camera, 'getCapabilities', { value: deviceCapabilities });
+    Object.defineProperty(camera, 'toJSON', { value: () => ({ ...fields }) });
+    return camera;
+  };
   // The logo is the only camera the page is offered. A real one listed beside it could be picked
   // by its id, and a request for it cannot be met: the bot's picture is the logo.
   md.enumerateDevices = async () => {
     const devices = (await enumerate()).filter((d) => d.kind !== 'videoinput');
-    const camera = { deviceId: DEVICE_ID, groupId: DEVICE_ID, kind: 'videoinput', label: 'Camera' };
-    camera.toJSON = () => ({ ...camera });
-    return [...devices, camera];
+    return [...devices, cameraInfo()];
   };
   // One canvas and one redraw timer for the whole page, started on first use and never stopped.
   // A canvas stream only emits a frame when the canvas is drawn on, so the redraw is what keeps
-  // every track live. Tied to one track it froze that track's copies when the track was stopped;
-  // redrawing a frame this small a few times a second costs too little to be worth counting users.
+  // every track live, copies of a stopped track included. Redrawing a frame this small a few
+  // times a second costs too little to be worth counting users.
   let frames = null;
   const logoCanvas = () => {
     if (!frames) {
@@ -77,11 +101,17 @@ export function logoCameraInitScript(png: Buffer, fps: number = LOGO_CAMERA_FPS)
     }
     return frames;
   };
-  // A page matches a track to the camera it chose by the track's deviceId. Copies are new track
-  // objects, so the label is put on them too, however deep the copying goes.
+  // A page matches a track to the camera it chose by the track's deviceId, capabilities or label.
+  // Copies are new track objects, so the same identity is put on them too, however deep the
+  // copying goes.
   const asLogoCamera = (track) => {
     const settings = track.getSettings.bind(track);
-    track.getSettings = () => ({ ...settings(), deviceId: DEVICE_ID });
+    track.getSettings = () => ({ ...settings(), deviceId: DEVICE_ID, groupId: DEVICE_ID });
+    const capabilities = track.getCapabilities ? track.getCapabilities.bind(track) : () => ({});
+    track.getCapabilities = () => ({ ...capabilities(), deviceId: DEVICE_ID, groupId: DEVICE_ID });
+    const constraints = track.getConstraints.bind(track);
+    track.getConstraints = () => ({ ...constraints(), deviceId: DEVICE_ID });
+    Object.defineProperty(track, 'label', { get: () => LABEL, configurable: true });
     const clone = track.clone.bind(track);
     track.clone = () => asLogoCamera(clone());
     return track;
@@ -132,12 +162,24 @@ export function logoCameraInitScript(png: Buffer, fps: number = LOGO_CAMERA_FPS)
 })();`;
 }
 
-/** The init script to install for a meeting on this platform, or null when it gets no logo camera. */
+/**
+ * The init script to install for a meeting on this platform, or null when it gets no logo camera.
+ * A logo file that cannot be read means no camera, never a failed launch: the join then reports
+ * that the pre-join screen offers no camera, and the bot joins without a picture.
+ */
 export function loadLogoCameraInitScript(
   platform: Platform,
   env: NodeJS.ProcessEnv = process.env,
   imagePath: string = DEFAULT_LOGO_CAMERA_IMAGE,
+  warn: (m: string) => void = (m) => console.warn(m),
 ): string | null {
   if (!keepsCameraOnForLogo(platform, env)) return null;
-  return logoCameraInitScript(readFileSync(imagePath));
+  let png: Buffer;
+  try {
+    png = readFileSync(imagePath);
+  } catch (error) {
+    warn(`[LogoCamera] logo image ${imagePath} unreadable, joining without a camera: ${(error as Error).message}`);
+    return null;
+  }
+  return logoCameraInitScript(png);
 }

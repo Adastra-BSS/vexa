@@ -1,6 +1,6 @@
 import { Page } from "playwright";
 import { log, callJoiningCallback } from "../_host";
-import { keepsCameraOnForLogo } from "../shared/logo-camera";
+import { LOGO_CAMERA_START_TIMEOUT_MS, keepsCameraOnForLogo } from "../shared/logo-camera";
 import { BotConfig } from "../_host";
 import {
   teamsContinueButtonSelectors,
@@ -171,6 +171,11 @@ export type TeamsPrejoinCamera = "turned-off" | "already-off" | "left-on" | "tur
 // The camera button's label names what a click would do, so this wording means the camera is off.
 const TEAMS_CAMERA_IS_OFF = /Turn (on (camera|video)|(camera|video) on)/i;
 
+// The button in its on state: the labels that offer to turn the camera off.
+const TEAMS_CAMERA_ON_SELECTOR = teamsCameraButtonSelectors
+  .filter((selector) => !TEAMS_CAMERA_IS_OFF.test(selector))
+  .join(", ");
+
 /**
  * The pre-join camera, before "Join now". Normally the bot turns it off to be unobtrusive. With
  * the logo camera on (BOT_LOGO_CAMERA, installed by the bot's capture bridge) the camera is the
@@ -179,7 +184,7 @@ const TEAMS_CAMERA_IS_OFF = /Turn (on (camera|video)|(camera|video) on)/i;
  * avatar and nothing else would report it. Never throws; the join goes on either way.
  */
 export async function settleTeamsPrejoinCamera(
-  page: Pick<Page, "locator" | "waitForTimeout">,
+  page: Pick<Page, "locator">,
   timeoutMs: number,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<TeamsPrejoinCamera> {
@@ -195,26 +200,29 @@ export async function settleTeamsPrejoinCamera(
       return "already-off";
     }
   }
+  let cameraButton: ReturnType<Page["locator"]>;
   try {
     // Either state of the button: its label says which one the screen is in.
-    const cameraButton = page.locator(teamsCameraButtonSelectors.join(", ")).first();
+    cameraButton = page.locator(teamsCameraButtonSelectors.join(", ")).first();
     await cameraButton.waitFor({ timeout: timeoutMs });
+  } catch (error) {
+    log("⚠️ Logo camera is on but the pre-join screen shows no camera button; joining without a picture");
+    return "no-camera";
+  }
+  try {
     if (!TEAMS_CAMERA_IS_OFF.test((await cameraButton.getAttribute("aria-label")) || "")) {
       log("✅ Camera left on: it shows the bot's logo");
       return "left-on";
     }
     await cameraButton.click();
-    // Teams relabels the button once the camera has started.
-    await page.waitForTimeout(1000);
-    if (!TEAMS_CAMERA_IS_OFF.test((await cameraButton.getAttribute("aria-label")) || "")) {
-      log("✅ Camera turned on: it shows the bot's logo");
-      return "turned-on";
-    }
+    // Teams relabels the button only once the camera has started, which on a loaded host takes
+    // a few seconds.
+    await page.locator(TEAMS_CAMERA_ON_SELECTOR).first().waitFor({ timeout: LOGO_CAMERA_START_TIMEOUT_MS });
+    log("✅ Camera turned on: it shows the bot's logo");
+    return "turned-on";
+  } catch (error) {
     log("⚠️ Logo camera is on but the pre-join camera stayed off after a click; joining without a picture");
     return "stayed-off";
-  } catch (error) {
-    log("⚠️ Logo camera is on but the pre-join screen shows no camera button; joining without a picture");
-    return "no-camera";
   }
 }
 

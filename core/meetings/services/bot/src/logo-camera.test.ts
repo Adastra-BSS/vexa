@@ -52,6 +52,10 @@ function switchCases(): void {
   for (const platform of ['zoom', 'jitsi'] as const) {
     check(`on installs no script for ${platform}`, loadLogoCameraInitScript(platform, { BOT_LOGO_CAMERA: 'true' }) === null);
   }
+  const warnings: string[] = [];
+  const missing = loadLogoCameraInitScript('teams', { BOT_LOGO_CAMERA: 'true' }, join(tmpdir(), 'vexa-no-such-logo.png'), (m) => warnings.push(m));
+  check('an unreadable logo file installs no script instead of throwing', missing === null, 'got a script');
+  check('and says so once', warnings.length === 1 && warnings[0].includes('unreadable'), `got ${JSON.stringify(warnings)}`);
 }
 
 async function browserCases(): Promise<void> {
@@ -77,6 +81,9 @@ async function browserCases(): Promise<void> {
 
     const result = await page.evaluate(async () => {
       const cameras = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+      const camera = cameras[0] as InputDeviceInfo;
+      const deviceCapabilities = camera.getCapabilities();
+      const cameraJson = JSON.parse(JSON.stringify(camera));
       const stream = await navigator.mediaDevices.getUserMedia({ video: true });
       const [track] = stream.getVideoTracks();
       const video = document.createElement('video');
@@ -92,10 +99,25 @@ async function browserCases(): Promise<void> {
       // No named helper inside page.evaluate: tsx wraps named functions in a __name() call that the
       // page does not define.
       const settings = track.getSettings();
+      const trackCapabilities = track.getCapabilities();
+      const trackConstraints = track.getConstraints();
+      const trackLabel = track.label;
       track.stop();
       const audioOnly = await navigator.mediaDevices.getUserMedia({ video: false }).catch(() => null);
       return {
         cameras: cameras.length,
+        isInputDeviceInfo: camera instanceof InputDeviceInfo,
+        cameraJson,
+        deviceCapabilities: {
+          deviceId: deviceCapabilities.deviceId,
+          width: deviceCapabilities.width?.max,
+          height: deviceCapabilities.height?.max,
+          frameRate: deviceCapabilities.frameRate?.max,
+        },
+        trackCapabilityDevice: trackCapabilities.deviceId,
+        trackConstraintDevice: trackConstraints.deviceId,
+        trackLabel,
+        deviceLabel: camera.label,
         width: video.videoWidth,
         height: video.videoHeight,
         frameRate: settings.frameRate,
@@ -108,6 +130,27 @@ async function browserCases(): Promise<void> {
     });
 
     check('the device list offers one camera', result.cameras === 1, `got ${result.cameras}`);
+    check('the camera is an InputDeviceInfo', result.isInputDeviceInfo);
+    check(
+      'the camera serializes like a device',
+      result.cameraJson.deviceId === 'vexa-logo-camera' && result.cameraJson.kind === 'videoinput',
+      `got ${JSON.stringify(result.cameraJson)}`,
+    );
+    check(
+      'the camera reports its capabilities: the logo id, frame size and rate',
+      result.deviceCapabilities.deviceId === 'vexa-logo-camera' &&
+        result.deviceCapabilities.width === expected.width &&
+        result.deviceCapabilities.height === expected.height &&
+        result.deviceCapabilities.frameRate === LOGO_CAMERA_FPS,
+      `got ${JSON.stringify(result.deviceCapabilities)}`,
+    );
+    check(
+      'the track names the logo device in its capabilities, constraints and label',
+      result.trackCapabilityDevice === 'vexa-logo-camera' &&
+        result.trackConstraintDevice === 'vexa-logo-camera' &&
+        result.trackLabel === result.deviceLabel,
+      `got ${result.trackCapabilityDevice}, ${result.trackConstraintDevice}, "${result.trackLabel}" vs "${result.deviceLabel}"`,
+    );
     check(
       'the camera has the logo frame size',
       result.width === expected.width && result.height === expected.height,
