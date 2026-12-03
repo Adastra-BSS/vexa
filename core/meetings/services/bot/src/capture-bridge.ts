@@ -653,7 +653,7 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
   // in WASM, and logs nothing when that works. The frame line says whether this page has
   // SharedArrayBuffer at all, which that decoder needs. Installed before the remote-audio hook so
   // the hook wraps this proxy, not the other way round. Capped so a long call cannot flood stdout.
-  await context.addInitScript(`(() => {
+  if (inv.platform === 'teams') await context.addInitScript(`(() => {
     if (window.__vexaMediaPathProbe) return;
     window.__vexaMediaPathProbe = true;
     var left = 60;
