@@ -149,6 +149,8 @@ def default_registry() -> ProfileRegistry:
             "BOT_CHAT_DISCARD_ACK",
             # on | nudge | refresh | off - how a listening Teams bot keeps receiving the chat.
             "BOT_CHAT_KEEPALIVE",
+            # true forces SharedArrayBuffer on in the bot's Chromium (join/browser-args.ts).
+            "BOT_ENABLE_SHARED_ARRAY_BUFFER",
             "RECORD_VIDEO",
             "RECORD_SEGMENT_SECONDS",
             "VIDEO_RESOLUTION",
