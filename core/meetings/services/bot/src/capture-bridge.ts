@@ -647,6 +647,102 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
     });
   })();`).catch(() => { /* never fatal at launch */ });
 
+  // Which media path the platform chose, read off the WebRTC APIs it calls rather than its own
+  // logs: Teams' newer stack builds peer connections with encodedInsertableStreams and pulls
+  // encoded frames off each receiver (createEncodedStreams / RTCRtpScriptTransform) to decode them
+  // in WASM, and logs nothing when that works. The frame line says whether this page has
+  // SharedArrayBuffer at all, which that decoder needs. Installed before the remote-audio hook so
+  // the hook wraps this proxy, not the other way round. Capped so a long call cannot flood stdout.
+  if (inv.platform === 'teams') await context.addInitScript(`(() => {
+    if (window.__vexaMediaPathProbe) return;
+    window.__vexaMediaPathProbe = true;
+    var left = 60;
+    var say = function (m) { if (left-- > 0) { try { console.log('[vexabrowser] media-path ' + m); } catch (e) {} } };
+    var isTop = false; try { isTop = window.top === window; } catch (e) {}
+    say('frame top=' + isTop + ' path=' + location.pathname + ' coi=' + self.crossOriginIsolated + ' sab=' + typeof SharedArrayBuffer);
+    var kindOf = function (x) { try { return (x && x.track && x.track.kind) || '?'; } catch (e) { return '?'; } };
+    if (typeof window.RTCPeerConnection === 'function') {
+      window.RTCPeerConnection = new Proxy(window.RTCPeerConnection, { construct: function (t, a, nt) {
+        var c = a && a[0];
+        say('peerconnection encodedInsertableStreams=' + !!(c && c.encodedInsertableStreams));
+        return Reflect.construct(t, a, nt);
+      } });
+    }
+    if (typeof window.RTCRtpScriptTransform === 'function') {
+      window.RTCRtpScriptTransform = new Proxy(window.RTCRtpScriptTransform, { construct: function (t, a, nt) {
+        var o = ''; try { o = JSON.stringify(a && a[1]).slice(0, 160); } catch (e) {}
+        say('script-transform options=' + o);
+        return Reflect.construct(t, a, nt);
+      } });
+    }
+    ['RTCRtpReceiver', 'RTCRtpSender'].forEach(function (n) {
+      var p = window[n] && window[n].prototype;
+      if (!p) return;
+      if (typeof p.createEncodedStreams === 'function') {
+        var ces = p.createEncodedStreams;
+        p.createEncodedStreams = function () { say(n + '.createEncodedStreams kind=' + kindOf(this)); return ces.apply(this, arguments); };
+      }
+      var d = Object.getOwnPropertyDescriptor(p, 'transform');
+      if (d && d.set) {
+        Object.defineProperty(p, 'transform', { configurable: true, enumerable: d.enumerable, get: d.get,
+          set: function (v) { say(n + '.transform set kind=' + kindOf(this)); return d.set.call(this, v); } });
+      }
+    });
+    if (window.AudioWorklet && AudioWorklet.prototype.addModule) {
+      var am = AudioWorklet.prototype.addModule;
+      AudioWorklet.prototype.addModule = function (url) {
+        var u = String(url).slice(0, 120);
+        var r = am.apply(this, arguments);
+        r.then(function () { say('audioworklet ok ' + u); }, function (e) { say('audioworklet failed ' + u + ' ' + e); });
+        return r;
+      };
+    }
+  })();`).catch(() => { /* never fatal at launch */ });
+
+  // Teams' newer media stack (see the media-path probe above) never plays remote audio through the
+  // WebRTC tracks: it pulls the encoded frames off each receiver, decodes them in a WASM worklet and
+  // plays the result through its own renderer AudioWorkletNode, so every mirrored track stays
+  // digitally silent. The renderer node's output is the meeting as Teams plays it, so it is tapped
+  // into a MediaStream here and the mix below prefers it whenever one exists. The old stack builds
+  // no such node, so its capture is untouched. The level lines say whether the tap carries sound.
+  if (inv.platform === 'teams') {
+    await context.addInitScript(`(() => {
+      if (window.__vexaRenderTapInstalled || typeof window.AudioWorkletNode !== 'function') return;
+      window.__vexaRenderTapInstalled = true;
+      window.__vexaTeamsRenderedStreams = window.__vexaTeamsRenderedStreams || [];
+      var left = 40;
+      var say = function (m) { if (left-- > 0) { try { console.log('[vexabrowser] render-tap ' + m); } catch (e) {} } };
+      window.AudioWorkletNode = new Proxy(window.AudioWorkletNode, { construct: function (t, a, nt) {
+        var node = Reflect.construct(t, a, nt);
+        var name = String(a && a[1]);
+        say('worklet-node ' + name + ' inputs=' + node.numberOfInputs + ' outputs=' + node.numberOfOutputs);
+        if (/render/i.test(name) && node.numberOfOutputs > 0) {
+          try {
+            var ctx = node.context;
+            var dest = ctx.createMediaStreamDestination();
+            node.connect(dest);
+            window.__vexaTeamsRenderedStreams.push(dest.stream);
+            var an = ctx.createAnalyser();
+            an.fftSize = 2048;
+            node.connect(an);
+            var buf = new Float32Array(an.fftSize);
+            var peak = 0, ticks = 0;
+            var timer = setInterval(function () {
+              an.getFloatTimeDomainData(buf);
+              var sum = 0;
+              for (var i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+              peak = Math.max(peak, Math.sqrt(sum / buf.length));
+              if (++ticks % 10 === 0) { say('level ' + name + ' rms_peak_5s=' + peak.toFixed(4) + ' ctx=' + ctx.state + '@' + ctx.sampleRate); peak = 0; }
+              if (ticks > 600) clearInterval(timer);
+            }, 500);
+            say('tapped ' + name + ' stream=' + dest.stream.id);
+          } catch (e) { say('tap failed ' + name + ': ' + e); }
+        }
+        return node;
+      } });
+    })();`).catch(() => { /* never fatal at launch */ });
+  }
+
   // Zoom/Teams expose NO per-participant <audio> in the DOM — install the WebRTC hook so each
   // remote audio track is mirrored into a hidden <audio> element (→ __vexaCapturedRemoteAudioStreams)
   // the mixed lane combines. Jitsi rides the same hook: its remote audio also arrives as WebRTC
@@ -822,7 +918,10 @@ export async function startCaptureBridge(
       // mix ONLY the mainAudio track. Jitsi keeps combining all tracks (its topology isn't witnessed).
       const setupMix = (): void => {
         let streams = (w.__vexaCapturedRemoteAudioStreams || []) as Array<any>;
-        if (isTeams && streams.length) {
+        // The render tap's streams (installed pre-navigation): present only on Teams' newer media
+        // stack, whose WebRTC tracks carry nothing.
+        const rendered = (w.__vexaTeamsRenderedStreams || []) as Array<any>;
+        if (isTeams && (streams.length || rendered.length)) {
           // selectTeamsMixStreams (bundled via VexaBrowserUtils) prefers the server mix and FAILS OPEN
           // if it never appears — see its doc for why an unconditional preference is the more
           // dangerous bug. Kept out of this callback so the page and its unit test run one
@@ -863,8 +962,13 @@ export async function startCaptureBridge(
               graceMs: mainAudioGraceMs,
               mainAudioSilent: !!w.__vexaTeamsMainAudioDead,
               mainAudioCapturedMs: w.__vexaMixCaptureStartedMs ? Date.now() - w.__vexaMixCaptureStartedMs : 0,
+              rendered,
             });
-            if (sel.outcome === 'main-audio') { w.__vexaTeamsNoMainSince = null; }
+            if (sel.outcome === 'renderer' && w.__vexaTeamsRenderedCount !== rendered.length) {
+              w.__vexaTeamsRenderedCount = rendered.length;
+              w.logBot?.('[mixed] capturing the Teams renderer output (' + rendered.length + ' stream(s)) instead of the WebRTC tracks');
+            }
+            if (sel.outcome === 'main-audio' || sel.outcome === 'renderer') { w.__vexaTeamsNoMainSince = null; }
             else { w.__vexaTeamsNoMainSince = w.__vexaTeamsNoMainSince || Date.now(); }
             // Re-emitted on EVERY falling-back rescan, deliberately: the latched one-shot warning it
             // replaces meant a bot capturing the wrong thing said so once and looked healthy after.
