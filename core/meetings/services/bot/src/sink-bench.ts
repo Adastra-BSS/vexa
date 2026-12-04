@@ -124,19 +124,26 @@ async function main(): Promise<void> {
   const failures: string[] = [];
   const heard = new Set<number>();
   const start = Date.now();
+  // Page time is judged from the stream itself: the capture's start stamp plus samples read, not
+  // the wall clock a read arrives at, which lags by however much the pipe batched.
+  let startedAt: number | undefined;
+  let samples = 0;
   const capture = startSinkCapture({
     spawn: () => spawnSinkFfmpeg((m) => console.log(`[sink-bench] ${m}`)),
     timesliceMs: 15_000,
     chromiumPlaying: chromiumPlayingIntoRecordSink,
     healthCheckAfterMs: 10_000,
     onChunk: (_seq, isFinal, bytes) => { chunks.push(Buffer.from(bytes)); finals.push(isFinal); },
+    onStarted: (at) => { startedAt = at; },
     onPcm: (pcm) => {
+      const at = ((startedAt ?? Date.now()) - start) / 1000 + samples / 16000;
+      samples += pcm.length;
       let peak = 0;
       for (const v of pcm) peak = Math.max(peak, Math.abs(v));
       if (peak <= NEAR_SILENCE_PEAK) return;
       t = Date.now();
       observe(pcm);
-      heard.add(Math.floor((Date.now() - start) / 1000));
+      heard.add(Math.floor(at));
     },
     onRestart: (r) => restarts.push(r),
     onFailed: (r) => failures.push(r),
@@ -170,16 +177,20 @@ async function main(): Promise<void> {
   writeFileSync(file, Buffer.concat(chunks));
   const levels = secondLevels(file);
   check('the recording is the whole run, restart included', Math.abs(levels.length - RUN_S) <= 2, `${levels.length} s of ${RUN_S}`);
+  // The recording's second 0 is page time `offset`: ffmpeg starts after the page clock does.
+  const offset = ((startedAt ?? start) - start) / 1000;
+  console.log(`[sink-bench] recording starts ${offset.toFixed(2)} s after the page clock`);
 
-  // The recording starts when ffmpeg first reads, a fraction of a second after the page clock, and
-  // the restart costs a moment: a second either side of each boundary is not judged.
+  // The restart costs a moment and the page switches paths between two evaluate calls: a second
+  // either side of each boundary is not judged.
   const judged = (s: number) => ![0, 20, 40, 60, 75, 95, KILL_AT_S, KILL_AT_S + 1].some((b) => Math.abs(s - b) <= 1);
   const loudMiss: number[] = [], quietMiss: number[] = [];
-  levels.forEach((db, s) => {
-    if (!judged(s)) return;
+  for (let s = 0; s < RUN_S; s++) {
+    const db = levels[Math.round(s - offset)];
+    if (db === undefined || !judged(s)) continue;
     if (audible(s) && db < -30) loudMiss.push(s);
     if (!audible(s) && db > -45) quietMiss.push(s);
-  });
+  }
   check('every scheduled second of tone is in the recording, whichever path played it', loudMiss.length === 0, loudMiss.length ? `quiet at ${loudMiss.join(',')} s` : 'all loud');
   check('the silent and noise stretches are quiet in the recording', quietMiss.length === 0, quietMiss.length ? `loud at ${quietMiss.join(',')} s` : 'all quiet');
 

@@ -176,14 +176,16 @@ export const RECORD_SINK = 'record_sink';
 /**
  * The real ffmpeg: record_sink's monitor at the rate the sink runs (48 kHz stereo, entrypoint.sh),
  * Ogg/Opus to stdout for the recording, 16 kHz mono s16le to fd 3 for the live consumers.
- * `-flush_packets 1` and one-second Ogg pages keep a timeslice from holding audio back.
+ * `-flush_packets 1` and one-second Ogg pages keep a timeslice from holding audio back. On the PCM
+ * output it also keeps ffmpeg from batching ~2 s per write, which would make the first read - the
+ * recording's start stamp the speaker timeline is aligned to - and every presence frame late.
  */
 export function spawnSinkFfmpeg(log: (m: string) => void = (m) => console.log(`[bot] ${m}`)): SinkProcess {
   const args = [
     '-hide_banner', '-nostats', '-loglevel', 'warning',
     '-f', 'pulse', '-sample_rate', '48000', '-channels', '2', '-i', `${RECORD_SINK}.monitor`,
     '-map', '0:a', '-c:a', 'libopus', '-b:a', '64k', '-page_duration', '1000000', '-flush_packets', '1', '-f', 'ogg', 'pipe:1',
-    '-map', '0:a', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:3',
+    '-map', '0:a', '-ac', '1', '-ar', '16000', '-flush_packets', '1', '-f', 's16le', 'pipe:3',
   ];
   const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
   const pcmOut = child.stdio[3] as NodeJS.ReadableStream;
