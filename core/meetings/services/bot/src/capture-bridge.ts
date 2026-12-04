@@ -710,12 +710,13 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
     }
   })();`).catch(() => { /* never fatal at launch */ });
 
-  // Teams' newer media stack (see the media-path probe above) never plays remote audio through the
+  // Teams' newer media stack (see the media-path probe above) can play remote audio without the
   // WebRTC tracks: it pulls the encoded frames off each receiver, decodes them in a WASM worklet and
-  // plays the result through its own renderer AudioWorkletNode, so every mirrored track stays
-  // digitally silent. The renderer node's output is the meeting as Teams plays it, so it is tapped
-  // into a MediaStream here and the mix below prefers it whenever one exists. The old stack builds
-  // no such node, so its capture is untouched. The level lines say whether the tap carries sound.
+  // plays the result through its own renderer AudioWorkletNode, leaving every mirrored track
+  // digitally silent. A join does not stay on one output: a call can move from the renderer to the
+  // tracks once it becomes a group call. So the renderer's output is tapped into a MediaStream here,
+  // and both the live mix and the recording take it beside the tracks. The old stack builds no such
+  // node, so its capture is untouched. The level lines say whether the tap carries sound.
   if (inv.platform === 'teams') {
     await context.addInitScript(`(() => {
       if (window.__vexaRenderTapInstalled || typeof window.AudioWorkletNode !== 'function') return;
@@ -1024,7 +1025,7 @@ export async function startCaptureBridge(
             });
             if (sel.outcome === 'renderer' && w.__vexaTeamsRenderedCount !== rendered.length) {
               w.__vexaTeamsRenderedCount = rendered.length;
-              w.logBot?.('[mixed] capturing the Teams renderer output (' + rendered.length + ' stream(s)) instead of the WebRTC tracks');
+              w.logBot?.('[mixed] capturing the Teams renderer output (' + rendered.length + ' stream(s)) beside the WebRTC tracks');
             }
             if (sel.outcome === 'main-audio' || sel.outcome === 'renderer') { w.__vexaTeamsNoMainSince = null; }
             else { w.__vexaTeamsNoMainSince = w.__vexaTeamsNoMainSince || Date.now(); }
