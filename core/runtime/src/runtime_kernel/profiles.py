@@ -151,6 +151,9 @@ def default_registry() -> ProfileRegistry:
             "BOT_CHAT_KEEPALIVE",
             # true: the bot's camera shows its logo instead of staying off (bot src/logo-camera.ts).
             "BOT_LOGO_CAMERA",
+            # sink: the bot hears the meeting on its PulseAudio sink (bot src/audio-source.ts) instead
+            # of inside the page; anything else keeps the page capture.
+            "BOT_AUDIO_SOURCE",
             "RECORD_VIDEO",
             "RECORD_SEGMENT_SECONDS",
             "VIDEO_RESOLUTION",

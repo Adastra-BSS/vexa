@@ -32,8 +32,11 @@ import { buildRecordingMaster } from "./recording-codec";
 /** The recording.v1 master container — the format the wire's `format` carries.
  *
  * `mp4` is the video path's fragmented-mp4: an init segment followed by CMAF fragments, assembled by
- * the same byte-concat as `webm` (only `wav` needs a header merge), so it needs no new builder. */
-export type RecordingMasterFormat = "webm" | "wav" | "mp4";
+ * the same byte-concat as `webm` (only `wav` needs a header merge), so it needs no new builder.
+ *
+ * `ogg` is the bot's PulseAudio sink capture: Ogg/Opus, byte-concat too. A restarted ffmpeg appends a
+ * whole new Ogg stream, and chained Ogg streams decode as one recording. */
+export type RecordingMasterFormat = "webm" | "wav" | "mp4" | "ogg";
 
 /** A finished recording master, ready for the host to persist + serve. */
 export interface RecordingMaster {

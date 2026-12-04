@@ -35,7 +35,8 @@ from .ports import RecordingRepo, Storage
 
 # Media content types (parent ``recording_codec._media_content_type``, reduced to the core set).
 # ``mp4`` is the video path's fragmented-mp4 master (init segment + CMAF fragments, byte-concatenated).
-_CONTENT_TYPES = {"webm": "video/webm", "wav": "audio/wav", "mp4": "video/mp4",
+# ``ogg`` is the bot's PulseAudio sink capture (Ogg/Opus, byte-concatenated, chained across restarts).
+_CONTENT_TYPES = {"webm": "video/webm", "wav": "audio/wav", "mp4": "video/mp4", "ogg": "audio/ogg",
                   "jsonl": "application/x-ndjson", "txt": "text/plain; charset=utf-8"}
 
 # The ``media_type`` that means "a captured-signal tape, not playable media" (O-TEL-1).
