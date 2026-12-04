@@ -16,9 +16,12 @@
  *
  * Teams' newer media stack (insertable streams) plays NOTHING through those tracks: it pulls the
  * encoded frames off each receiver, decodes them in a WASM worklet and plays the result through its
- * own renderer AudioWorkletNode, so every track, `mainAudio` included, carries digital silence. The
- * bot taps that renderer's output into a stream of its own (capture-bridge's render tap), and when
- * one exists it is the meeting as Teams plays it: it wins over every track.
+ * own renderer AudioWorkletNode, so while it does every track, `mainAudio` included, carries digital
+ * silence. The bot taps that renderer's output into a stream of its own (capture-bridge's render
+ * tap). Teams does not stay on one output for a whole join: a call can open on the renderer and,
+ * once it becomes a group call, carry on through `mainAudio` with the renderer silent (Attend prod
+ * and dev, 2026-12-04). So a tapped renderer is captured TOGETHER with whatever the rules below pick
+ * from the tracks; the output Teams is not using contributes silence and nothing else.
  *
  * Otherwise: prefer `mainAudio` whenever at least one such track exists; if none has appeared within a
  * grace window, fall back to capturing every track exactly as the pre-fix code did, and report it.
@@ -59,7 +62,7 @@ export interface MainAudioSilentObservation {
 export interface TeamsMixSelection {
   /** The streams to feed the mixer. */
   streams: StreamLike[];
-  /** 'renderer' — the new media stack's own playback, tapped · 'main-audio' — the mix alone ·
+  /** 'renderer' — the new media stack's own playback, tapped, with the tracks below · 'main-audio' — the mix alone ·
    *  'waiting' — inside grace, capture nothing yet ·
    *  'fallback-all' — capturing everything, because the mix never appeared OR never carried sound. */
   outcome: 'renderer' | 'main-audio' | 'waiting' | 'fallback-all';
@@ -114,7 +117,7 @@ const trackIdsOf = (streams: StreamLike[]): string[] =>
  * @param mainAudioSilent  the caller's latched verdict from `mainAudioProvedSilent` — the picked mix
  *                     was captured and never carried sound, so it must not be preferred again
  * @param mainAudioCapturedMs  how long that silent mix was captured, for the report
- * @param rendered     streams tapped from the new media stack's renderer; any one makes the tracks moot
+ * @param rendered     streams tapped from the new media stack's renderer, captured beside the tracks
  */
 export function selectTeamsMixStreams(
   streams: StreamLike[],
@@ -124,7 +127,10 @@ export function selectTeamsMixStreams(
       mainAudioCapturedMs?: number; rendered?: StreamLike[];
     },
 ): TeamsMixSelection {
-  if (rendered && rendered.length) return { streams: rendered, outcome: 'renderer' };
+  if (rendered && rendered.length) {
+    const tracks = selectTeamsMixStreams(streams, { firstMissMs, nowMs, graceMs, mainAudioSilent, mainAudioCapturedMs });
+    return { streams: [...rendered, ...tracks.streams], outcome: 'renderer' };
+  }
   const main = (streams || []).filter(hasMainAudio);
   if (main.length && !mainAudioSilent) return { streams: main, outcome: 'main-audio' };
 
