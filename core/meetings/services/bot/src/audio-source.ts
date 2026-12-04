@@ -41,6 +41,17 @@ export interface MeetingAudioDeps {
  *  their transcript audio from the sink. */
 const sinkFeedsTranscript = (platform: string): boolean => platform !== 'google_meet';
 
+/** The page mix's gate (mixed-capture-core's silenceThreshold): a frame whose peak stays at or under
+ *  it never leaves the page. The presence floor is zero, so without the same gate here a sink that
+ *  carries comfort noise would count as someone talking and the silence rule would never fire. */
+export const NEAR_SILENCE_PEAK = 0.005;
+
+function peakOf(pcm: Float32Array): number {
+  let peak = 0;
+  for (let i = 0; i < pcm.length; i++) { const v = Math.abs(pcm[i]); if (v > peak) peak = v; }
+  return peak;
+}
+
 export async function startMeetingAudio(source: AudioSource, deps: MeetingAudioDeps): Promise<() => Promise<void>> {
   if (source === 'page') return deps.startPageRecording();
 
@@ -60,6 +71,7 @@ export async function startMeetingAudio(source: AudioSource, deps: MeetingAudioD
       deps.recordChunk(seq, isFinal, 'ogg', bytes);
     },
     onPcm: (pcm) => {
+      if (peakOf(pcm) <= NEAR_SILENCE_PEAK) return;
       deps.observeRemoteAudio(pcm);
       if (transcript) deps.feedMixedAudio(pcm, Date.now());
     },

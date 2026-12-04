@@ -254,6 +254,25 @@ async function noChunkBeforeTheVerdict() {
   check('once healthy, the held audio goes out as seq 0', chunks, [{ seq: 0, bytes: [1, 2] }, { seq: 1, bytes: [] }]);
 }
 
+async function givingUpBeforeTheVerdictSendsNothing() {
+  const procs = [fakeProcess(), fakeProcess(), fakeProcess()];
+  let spawns = 0;
+  const clock = manualClock();
+  const failures: string[] = [];
+  const chunks: number[] = [];
+  const capture = startSinkCapture({
+    spawn: () => procs[spawns++].proc, timesliceMs: 15_000, clock, healthCheckAfterMs: 10_000,
+    chromiumPlaying: () => new Promise(() => { /* never answers */ }),
+    onChunk: (seq) => chunks.push(seq),
+    onFailed: (reason) => failures.push(reason),
+  });
+  procs[0].recording(1);
+  procs[0].exit(1); procs[1].exit(1); procs[2].exit(1);
+  await capture.stop();
+  check('ffmpeg that cannot run before the health verdict (no record_sink) fails once and sends no chunk, so the page takes the recording',
+    [failures.length, chunks], [1, []]);
+}
+
 async function main() {
   await recordingArrivesPerTimeslice();
   await pcmReachesLiveConsumers();
@@ -264,6 +283,7 @@ async function main() {
   await chromiumNotPlayingAbandonsWithoutAChunk();
   await chromiumPlayingCarriesOn();
   await noChunkBeforeTheVerdict();
+  await givingUpBeforeTheVerdictSendsNothing();
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed) process.exit(1);
 }

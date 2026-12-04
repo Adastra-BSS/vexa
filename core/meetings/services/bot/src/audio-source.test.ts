@@ -116,6 +116,16 @@ async function sinkSpeechIsPresence() {
     [afterSpeech.lastRemoteAudioAt, afterSpeech.lastHeardAt], [62_000, 62_000]);
 }
 
+async function nearSilenceIsDroppedLikeThePageMix() {
+  const h = harness('teams');
+  const stop = await startMeetingAudio('sink', h.deps);
+  h.sink().onPcm(new Float32Array([0.004, -0.004, 0.003]));
+  h.sink().onPcm(new Float32Array([0.004, 0.02]));
+  await stop();
+  check('a frame whose peak stays at the page mix\'s 0.005 gate is neither presence nor transcript (comfort noise keeps no bot seated)',
+    h.events.filter((e) => e.endsWith('frame')), ['presence frame', 'transcript frame']);
+}
+
 async function main() {
   check('BOT_AUDIO_SOURCE=sink selects the sink', audioSourceFrom({ BOT_AUDIO_SOURCE: 'sink' }), 'sink');
   check('anything else keeps the page capture', [audioSourceFrom({}), audioSourceFrom({ BOT_AUDIO_SOURCE: 'pulse' })], ['page', 'page']);
@@ -125,6 +135,7 @@ async function main() {
   await sinkGivingUpMidCallKeepsPresenceAlive();
   await pageSourceIsTodaysCapture();
   await sinkSpeechIsPresence();
+  await nearSilenceIsDroppedLikeThePageMix();
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed) process.exit(1);
 }

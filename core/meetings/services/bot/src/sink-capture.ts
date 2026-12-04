@@ -96,6 +96,17 @@ export function startSinkCapture(opts: SinkCaptureOptions): SinkCapture {
     flush(true);
   };
 
+  // Giving up before the health verdict sends nothing at all: the recording is still unclaimed and
+  // the page recorder takes it from seq 0.
+  const abandon = (reason: string): void => {
+    if (closed) return;
+    closed = true;
+    cancel();
+    pending = [];
+    void proc.stop().catch(() => { /* already gone */ });
+    opts.onFailed?.(reason);
+  };
+
   const run = (): void => {
     const current = opts.spawn();
     proc = current;
@@ -119,8 +130,10 @@ export function startSinkCapture(opts: SinkCaptureOptions): SinkCapture {
       const now = clock.now();
       deaths = [...deaths.filter((t) => now - t < RESTART_WINDOW_MS), now];
       if (deaths.length >= MAX_DEATHS) {
+        const failure = `${reason}, ${deaths.length} times in ${RESTART_WINDOW_MS / 1000} s`;
+        if (verdictPending) { abandon(failure); return; }
         close();
-        opts.onFailed?.(`${reason}, ${deaths.length} times in ${RESTART_WINDOW_MS / 1000} s`);
+        opts.onFailed?.(failure);
         return;
       }
       opts.onRestart?.(reason);
@@ -141,11 +154,7 @@ export function startSinkCapture(opts: SinkCaptureOptions): SinkCapture {
       void probe().catch(() => false).then((playing) => {
         if (closed || stopping) return;
         if (playing) { verdictPending = false; return; }
-        closed = true;
-        cancel();
-        pending = [];
-        void proc.stop().catch(() => { /* already gone */ });
-        opts.onFailed?.('Chromium is not playing into record_sink');
+        abandon('Chromium is not playing into record_sink');
       });
     });
   }
