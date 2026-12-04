@@ -108,7 +108,10 @@ async function main(): Promise<void> {
     dataDir: makeEphemeralProfileDir(),
     args: [...getAuthenticatedBrowserArgs(), ...getJoinBrowserArgs()],
   });
-  await page.setContent(PAGE);
+  // AudioWorklet exists only in a secure context, which about:blank is not: serve the page from an
+  // intercepted https origin instead.
+  await page.route('https://sink-bench.test/**', (route) => route.fulfill({ contentType: 'text/html', body: PAGE }));
+  await page.goto('https://sink-bench.test/');
   await page.evaluate(() => (globalThis as any).bench);
 
   let t = Date.now();
