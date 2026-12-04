@@ -17,19 +17,29 @@ const check = (name: string, cond: boolean, detail = ''): void => {
 };
 const stream = (...ids: string[]): StreamLike => ({ getAudioTracks: () => ids.map((id) => ({ id })) });
 
-// ── 0. The new media stack: a tapped renderer stream wins over every track, mainAudio included. ──
+// ── 0. The new media stack: the tapped renderer is captured beside the tracks the old rule picks. ──
+// Teams moves a join's audio between its renderer and the WebRTC tracks: a call can open on the
+// renderer and carry on through mainAudio once it turns into a group call, with the renderer
+// silent from then on. Neither output alone holds the whole meeting, so both are mixed.
 {
   const mix = stream('mainAudio-0');
   const rendered = stream('rendered-1');
   const r = selectTeamsMixStreams([mix, stream('dominantSpeaker-7')], { firstMissMs: null, nowMs: 1_000_000, rendered: [rendered] });
-  check('a tapped renderer stream is captured alone, even beside a mainAudio track',
-    r.outcome === 'renderer' && r.streams.length === 1 && r.streams[0] === rendered,
+  check('a tapped renderer is captured together with the mainAudio track',
+    r.outcome === 'renderer' && r.streams.length === 2 && r.streams[0] === rendered && r.streams[1] === mix,
     `${r.outcome} n=${r.streams.length}`);
-  const silent = selectTeamsMixStreams([mix], { firstMissMs: null, nowMs: 1_000_000, mainAudioSilent: true, rendered: [rendered] });
-  check('the renderer still wins once mainAudio proved silent, with no fallback observation',
-    silent.outcome === 'renderer' && !silent.observation, `${silent.outcome} ${JSON.stringify(silent.observation)}`);
+  const silent = selectTeamsMixStreams([mix, stream('dominantSpeaker-7')], { firstMissMs: null, nowMs: 1_000_000, mainAudioSilent: true, rendered: [rendered] });
+  check('once the mix proved silent the renderer is captured beside every track',
+    silent.outcome === 'renderer' && silent.streams.length === 3 && silent.streams[0] === rendered,
+    `${silent.outcome} n=${silent.streams.length}`);
   const none = selectTeamsMixStreams([], { firstMissMs: null, nowMs: 1_000_000, rendered: [rendered] });
-  check('the renderer is captured even before any WebRTC track was mirrored', none.outcome === 'renderer', none.outcome);
+  check('the renderer is captured alone before any WebRTC track was mirrored',
+    none.outcome === 'renderer' && none.streams.length === 1 && none.streams[0] === rendered,
+    `${none.outcome} n=${none.streams.length}`);
+  const waiting = selectTeamsMixStreams([stream('dominantSpeaker-7')], { firstMissMs: 1_000_000, nowMs: 1_000_100, rendered: [rendered] });
+  check('while the old rule still waits for mainAudio only the renderer is captured',
+    waiting.outcome === 'renderer' && waiting.streams.length === 1 && !waiting.observation,
+    `${waiting.outcome} n=${waiting.streams.length}`);
   const empty = selectTeamsMixStreams([mix], { firstMissMs: null, nowMs: 1_000_000, rendered: [] });
   check('with no renderer tapped the old stack is selected exactly as before', empty.outcome === 'main-audio', empty.outcome);
 }

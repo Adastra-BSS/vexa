@@ -282,6 +282,20 @@ function collectAudioTracks(): MediaStreamTrack[] {
   return Array.from(out.values());
 }
 
+/** Tracks of the streams the bot tapped from Teams' renderer (capture-bridge's render tap). On Teams'
+ *  newer media stack a join can play the meeting through that renderer and through no page element,
+ *  so an element-only recording of it is silent. */
+function collectRenderedTracks(): MediaStreamTrack[] {
+  const streams = (globalThis as any).window?.__vexaTeamsRenderedStreams;
+  if (!Array.isArray(streams)) return [];
+  const out: MediaStreamTrack[] = [];
+  for (const s of streams) {
+    try { for (const t of s?.getAudioTracks?.() ?? []) if (t.readyState === "live") out.push(t); }
+    catch { /* not probeable; skip */ }
+  }
+  return out;
+}
+
 /**
  * A LIVE audio mix that FOLLOWS the meeting. One AudioContext destination that stays wired to every
  * current remote audio track: it connects newly-appearing tracks - when the Audio Hook mirrors one, and
@@ -294,7 +308,7 @@ function collectAudioTracks(): MediaStreamTrack[] {
 class DynamicAudioMixer {
   private ctx: AudioContext;
   private dest: MediaStreamAudioDestinationNode;
-  private sources = new Map<string, { node: MediaStreamAudioSourceNode; track: MediaStreamTrack }>();
+  private sources = new Map<string, { node: MediaStreamAudioSourceNode; track: MediaStreamTrack; rendered: boolean }>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private onTrackMirrored = () => { try { this.scan(); } catch { /* the event path must never throw */ } };
   /** Fired when the live-source count falls to 0 (all participant tracks ended - the meeting is
@@ -310,17 +324,27 @@ class DynamicAudioMixer {
 
   get stream(): MediaStream { return this.dest.stream; }
   get connectedCount(): number { return this.sources.size; }
+  /** Sources that end with the meeting. A renderer tap's track lives as long as the page does. */
+  private get participantCount(): number {
+    let n = 0;
+    for (const entry of this.sources.values()) if (!entry.rendered) n++;
+    return n;
+  }
 
   /** Connect newly-seen tracks; prune tracks that have ended. Idempotent - safe on every tick and event. */
   scan(): void {
-    const had = this.sources.size;
+    const had = this.participantCount;
     let changed = false;
-    for (const track of collectAudioTracks()) {
+    const candidates = [
+      ...collectAudioTracks().map((track) => ({ track, rendered: false })),
+      ...collectRenderedTracks().map((track) => ({ track, rendered: true })),
+    ];
+    for (const { track, rendered } of candidates) {
       if (this.sources.has(track.id)) continue;
       try {
         const node = this.ctx.createMediaStreamSource(new MediaStream([track]));
         node.connect(this.dest);
-        this.sources.set(track.id, { node, track });
+        this.sources.set(track.id, { node, track, rendered });
         changed = true;
       } catch { /* not connectable yet - retried next tick */ }
     }
@@ -339,7 +363,7 @@ class DynamicAudioMixer {
     }
     // Just went silent (all tracks ended -> the meeting is closing) - flush the recorder's buffered tail
     // NOW, before the platform navigates the page away and destroys the recorder mid-partial-timeslice.
-    if (had > 0 && this.sources.size === 0 && this.onEmpty) { try { this.onEmpty(); } catch { /* */ } }
+    if (had > 0 && this.participantCount === 0 && this.onEmpty) { try { this.onEmpty(); } catch { /* */ } }
   }
 
   start(): void {

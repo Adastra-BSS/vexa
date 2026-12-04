@@ -204,6 +204,20 @@ const telemetry: CsrcCapableSink & ObservationCapableSink = {
 const inv = { platform: 'zoom', botName: 'Vexa Bot', connectionId: 'test' } as unknown as Invocation;
 
 const t0 = Date.now();
+// A source the transport reports as speaking is remote presence for aloneness; one that went
+// quiet is not.
+{
+  const activity = createRemoteAudioActivityTap({ now: () => 5_000 });
+  activity.ready();
+  const { sink } = makeCsrcSink(undefined, () => {}, undefined, activity);
+  sink(7, false, Date.now());
+  check('an inactive CSRC edge is not presence', activity.snapshot().lastHeardAt === undefined,
+    JSON.stringify(activity.snapshot()));
+  sink(7, true, Date.now());
+  check('an active CSRC edge marks remote audio heard', activity.snapshot().lastHeardAt === 5_000,
+    JSON.stringify(activity.snapshot()));
+}
+
 const stop = await startCaptureBridge(page, inv, pipeline, telemetry);
 const tick = (n = 1) => { for (const cb of [...intervals]) for (let i = 0; i < n; i++) cb(); };
 
