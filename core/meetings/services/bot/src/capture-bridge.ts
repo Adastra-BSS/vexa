@@ -752,6 +752,52 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
         return node;
       } });
     })();`).catch(() => { /* never fatal at launch */ });
+
+    // Which output carries the meeting differs between joins on the newer stack: some play it
+    // through the renderer above, others through a page media element while the renderer stays
+    // silent. The recorder reads the elements and the live capture reads the renderer, so each can
+    // be silent while the other is not. Every element's level is logged beside the renderer's.
+    await context.addInitScript(`(() => {
+      if (window.__vexaElementLevelInstalled) return;
+      window.__vexaElementLevelInstalled = true;
+      var left = 80;
+      var say = function (m) { if (left-- > 0) { try { console.log('[vexabrowser] element-level ' + m); } catch (e) {} } };
+      var probes = new Map();
+      var ctx = null;
+      var scans = 0;
+      var timer = setInterval(function () {
+        if (++scans > 30) { clearInterval(timer); return; }
+        try {
+          if (!ctx) ctx = new AudioContext();
+          if (ctx.state === 'suspended') ctx.resume().catch(function () {});
+          var els = Array.prototype.slice.call(document.querySelectorAll('audio, video'));
+          var parts = [];
+          els.forEach(function (el, i) {
+            var s = el.srcObject;
+            var kind = s instanceof MediaStream ? 'stream' : (el.currentSrc ? 'src' : 'none');
+            var tracks = s instanceof MediaStream ? s.getAudioTracks() : [];
+            tracks.forEach(function (t) {
+              if (t.readyState !== 'live') return;
+              var p = probes.get(t.id);
+              if (!p) {
+                var an = ctx.createAnalyser();
+                an.fftSize = 2048;
+                ctx.createMediaStreamSource(new MediaStream([t])).connect(an);
+                p = { an: an, buf: new Float32Array(2048) };
+                probes.set(t.id, p);
+              }
+              p.an.getFloatTimeDomainData(p.buf);
+              var sum = 0;
+              for (var k = 0; k < p.buf.length; k++) sum += p.buf[k] * p.buf[k];
+              parts.push(el.tagName.toLowerCase() + i + (el.muted ? '/muted' : '') + (el.paused ? '/paused' : '')
+                + ':' + String(t.label || t.id).slice(0, 12) + '=' + Math.sqrt(sum / p.buf.length).toFixed(4));
+            });
+            if (!tracks.length) parts.push(el.tagName.toLowerCase() + i + ':' + kind);
+          });
+          say('scan ' + scans + ' elements=' + els.length + ' ' + parts.join(' '));
+        } catch (e) { say('scan failed: ' + e); }
+      }, 10000);
+    })();`).catch(() => { /* never fatal at launch */ });
   }
 
   // Zoom/Teams expose NO per-participant <audio> in the DOM — install the WebRTC hook so each
