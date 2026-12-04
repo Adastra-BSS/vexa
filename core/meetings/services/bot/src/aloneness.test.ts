@@ -488,6 +488,44 @@ const onlyBots = (n: number) => ({ participants: n, named: n, bots: n });
   check('everyone left after being there is the empty-room rule', occupied[0] === 'empty-room', JSON.stringify(occupied));
 }
 
+// A remote source the transport reports as speaking is presence even when no captured frame
+// carries energy: on Teams' newer media stack the PCM capture can read silence while people talk.
+{
+  const f = fixture();
+  let fired = 0;
+  f.activity.ready();
+  f.source.onAlone(() => fired++);
+  f.clock.advance(999);
+  f.activity.observeRemoteSource();
+  f.clock.advance(999); f.scheduler.tick();
+  check('a speaking remote source at W-epsilon resets the window', fired === 0);
+  check('a speaking remote source counts as heard', f.activity.snapshot().lastHeardAt === 999,
+    JSON.stringify(f.activity.snapshot()));
+  f.clock.advance(1); f.scheduler.tick();
+  check('the window still elapses once sources stop speaking', fired === 1);
+}
+
+// Before capture is ready a speaking source is not evidence either way: aloneness stays fail-closed.
+{
+  const f = fixture();
+  f.activity.observeRemoteSource();
+  check('a speaking source before ready leaves aloneness unavailable',
+    f.activity.snapshot().available === false && f.activity.snapshot().lastRemoteAudioAt === undefined,
+    JSON.stringify(f.activity.snapshot()));
+}
+
+// A roster that reads empty while a source is still speaking is a scan miss, not an empty room.
+{
+  const f = fixture(10_000, 1_000);
+  let fired = 0;
+  f.activity.ready();
+  f.source.onAlone(() => fired++);
+  f.activity.observeRoster({ participants: 3, named: 3, bots: 0 });
+  f.activity.observeRoster({ participants: 0, named: 0, bots: 0 });
+  for (let i = 0; i < 4; i++) { f.clock.advance(500); f.activity.observeRemoteSource(); f.scheduler.tick(); }
+  check('a speaking source vetoes the empty-room rule', fired === 0);
+}
+
 console.log(failed
   ? `\n❌ aloneness: ${failed} failed`
   : '\n✅ aloneness (L2): scripted remote-audio timelines prove silence, empty room, reset, fail-closed, exactly-once, and timeout precedence.');
