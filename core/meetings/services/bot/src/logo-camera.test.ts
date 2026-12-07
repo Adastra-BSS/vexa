@@ -158,14 +158,15 @@ async function browserCases(): Promise<void> {
     );
     check('the stream runs at the logo rate', result.frameRate === LOGO_CAMERA_FPS, `got ${result.frameRate}`);
     check('the track reports the logo device', result.deviceId === 'vexa-logo-camera', `got ${result.deviceId}`);
-    // The shipped frame is a dark icon centred on white. Which pixel of the icon is dark depends on
-    // the artwork, so the middle row is searched for one instead of a fixed point being read.
-    check('the frame corner is the white background', result.corner.every((c) => c > 240), `got ${result.corner}`);
-    let darkPixels = 0;
+    // The shipped frame is the icon on its own dark background, with a light notebook in the middle.
+    // Which pixel of the icon is light depends on the artwork, so the middle row is searched for
+    // one instead of a fixed point being read.
+    check('the frame corner is the dark background', result.corner.every((c) => c < 80), `got ${result.corner}`);
+    let lightPixels = 0;
     for (let i = 0; i < result.middleRow.length; i += 4) {
-      if (result.middleRow[i] < 80 && result.middleRow[i + 1] < 80 && result.middleRow[i + 2] < 80) darkPixels++;
+      if (result.middleRow[i] > 200 && result.middleRow[i + 1] > 200 && result.middleRow[i + 2] > 200) lightPixels++;
     }
-    check('the middle of the frame shows the dark icon', darkPixels >= 20, `got ${darkPixels} dark pixels in the middle row`);
+    check('the middle of the frame shows the light notebook', lightPixels >= 20, `got ${lightPixels} light pixels in the middle row`);
     check('a stopped track ends', result.readyStateAfterStop === 'ended', `got ${result.readyStateAfterStop}`);
     check('a request without video gets no logo track', result.audioOnlyVideoTracks === 0, `got ${result.audioOnlyVideoTracks}`);
 
