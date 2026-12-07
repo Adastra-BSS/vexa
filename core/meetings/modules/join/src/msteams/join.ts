@@ -7,6 +7,7 @@ import {
   teamsContinueWithoutMediaSelectors,
   teamsJoinButtonSelectors,
   teamsCameraButtonSelectors,
+  teamsCameraSwitchSelectors,
   teamsVideoOptionsButtonSelectors,
   teamsNameInputSelectors,
   teamsComputerAudioRadioSelectors,
@@ -168,13 +169,10 @@ async function waitForTeamsPreJoinReadiness(
 /** What the pre-join camera step did; see settleTeamsPrejoinCamera. */
 export type TeamsPrejoinCamera = "turned-off" | "already-off" | "left-on" | "turned-on" | "stayed-off" | "no-camera";
 
-// The camera button's label names what a click would do, so this wording means the camera is off.
-const TEAMS_CAMERA_IS_OFF = /Turn (on (camera|video)|(camera|video) on)/i;
-
-// The button in its on state: the labels that offer to turn the camera off.
-const TEAMS_CAMERA_ON_SELECTOR = teamsCameraButtonSelectors
-  .filter((selector) => !TEAMS_CAMERA_IS_OFF.test(selector))
-  .join(", ");
+// The pre-join camera control is a switch: its checked state is the camera's. It carries no
+// aria-label, and its title holds a platform-specific shortcut, so neither is read.
+const TEAMS_CAMERA_SWITCH = teamsCameraSwitchSelectors.join(", ");
+const TEAMS_CAMERA_SWITCH_ON = teamsCameraSwitchSelectors.map((selector) => `${selector}:checked`).join(", ");
 
 /**
  * The pre-join camera, before "Join now". Normally the bot turns it off to be unobtrusive. With
@@ -200,24 +198,23 @@ export async function settleTeamsPrejoinCamera(
       return "already-off";
     }
   }
-  let cameraButton: ReturnType<Page["locator"]>;
+  const cameraSwitch = page.locator(TEAMS_CAMERA_SWITCH).first();
   try {
-    // Either state of the button: its label says which one the screen is in.
-    cameraButton = page.locator(teamsCameraButtonSelectors.join(", ")).first();
-    await cameraButton.waitFor({ timeout: timeoutMs });
+    // Attached, not visible: the switch is a styled input that can sit under its own indicator.
+    await cameraSwitch.waitFor({ state: "attached", timeout: timeoutMs });
   } catch (error) {
-    log("⚠️ Logo camera is on but the pre-join screen shows no camera button; joining without a picture");
+    log("⚠️ Logo camera is on but the pre-join screen shows no camera switch; joining without a picture");
     return "no-camera";
   }
   try {
-    if (!TEAMS_CAMERA_IS_OFF.test((await cameraButton.getAttribute("aria-label")) || "")) {
+    if (await cameraSwitch.isChecked()) {
       log("✅ Camera left on: it shows the bot's logo");
       return "left-on";
     }
-    await cameraButton.click();
-    // Teams relabels the button only once the camera has started, which on a loaded host takes
+    await cameraSwitch.click();
+    // Teams checks the switch only once the camera has started, which on a loaded host takes
     // a few seconds.
-    await page.locator(TEAMS_CAMERA_ON_SELECTOR).first().waitFor({ timeout: LOGO_CAMERA_START_TIMEOUT_MS });
+    await page.locator(TEAMS_CAMERA_SWITCH_ON).first().waitFor({ state: "attached", timeout: LOGO_CAMERA_START_TIMEOUT_MS });
     log("✅ Camera turned on: it shows the bot's logo");
     return "turned-on";
   } catch (error) {
