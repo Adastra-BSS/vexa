@@ -12,6 +12,18 @@ import {
 // AdmissionError + AdmissionOutcome moved to ../shared/admission so every platform (jitsi/zoom/
 // teams) throws the SAME typed error the JoinDriver maps, without one platform depending on another.
 import { AdmissionError } from "../shared/admission";
+import { describeWaitingPage, waitingPageLogDue } from "./waiting-page";
+
+/**
+ * Write the page's visible text to the log when a line is due (see waiting-page.ts). Returns when
+ * the last line was written, for the next call. A page that cannot be read is logged as empty.
+ */
+async function logWaitingPage(page: Page, elapsedMs: number, lastLoggedMs: number | null): Promise<number | null> {
+  if (!waitingPageLogDue(elapsedMs, lastLoggedMs)) return lastLoggedMs;
+  const bodyText = await page.locator("body").innerText().catch(() => "");
+  log(describeWaitingPage(page.url(), bodyText, elapsedMs));
+  return elapsedMs;
+}
 
 // A LIVE reCAPTCHA challenge is a VISIBLE, challenge-sized `iframe[src*="recaptcha"]` —
 // the "I'm not a robot" anchor or the opened bframe. Frame-URL presence is NOT a
@@ -423,9 +435,11 @@ export async function waitForGoogleMeetingAdmission(
       const checkInterval = 2000; // Check every 2 seconds for faster detection
       const startTime = Date.now();
       let unknownStateDuration = 0;
+      let waitingPageLoggedMs: number | null = null;
       const effectiveTimeout = () => timeout + getEscalationExtensionMs();
 
       while (Date.now() - startTime < effectiveTimeout()) {
+        waitingPageLoggedMs = await logWaitingPage(page, Date.now() - startTime, waitingPageLoggedMs);
         // Host denial can leave stale waiting-room text in the DOM. Check the
         // terminal rejection state before treating the page as still waiting.
         await throwIfGoogleAdmissionRejected(page, "waiting-room polling");
@@ -527,7 +541,9 @@ export async function waitForGoogleMeetingAdmission(
         // Re-run the waiting room loop with the remaining time
         const checkInterval = 2000;
         const startTime2 = Date.now();
+        let waitingPageLoggedMs: number | null = null;
         while (Date.now() - startTime2 < timeout) {
+          waitingPageLoggedMs = await logWaitingPage(page, Date.now() - startTime2, waitingPageLoggedMs);
           await throwIfGoogleAdmissionRejected(page, "late waiting-room polling");
 
           const stillWaiting = await checkForWaitingRoomIndicators(page);
