@@ -7,7 +7,9 @@
  * Run: npx tsx src/googlemeet/redirect.test.ts
  */
 
-import { isOffTheMeeting, withMeetLinkRetry } from './join';
+import {
+  MEET_REDIRECT_RETRIES, MeetTurnedAwayError, isOffTheMeeting, waitForAnySelector, waitForLobbyCta, withMeetLinkRetry,
+} from './join';
 
 let passed = 0, failed = 0;
 function check(name: string, actual: unknown, expected: unknown) {
@@ -16,6 +18,40 @@ function check(name: string, actual: unknown, expected: unknown) {
 }
 
 const MEETING = 'https://meet.google.com/jqv-rxqe-urw?hl=en';
+
+/** The part of a Playwright page the selector waits touch; `visible` lists the selectors that show. */
+function fakePage(visible: string[]) {
+  const el = { __element: true };
+  const page = {
+    polls: 0,
+    url: () => MEETING,
+    locator: (sel: string) => ({
+      first: () => ({
+        isVisible: async () => visible.includes(sel),
+        elementHandle: async () => (visible.includes(sel) ? el : null),
+      }),
+    }),
+    waitForTimeout: async (_ms: number) => { page.polls++; await new Promise((r) => setTimeout(r, 1)); },
+    screenshot: async (_o: any) => {},
+    evaluate: async (_fn: any) => ({ lang: 'en', nav: 'en-US' }),
+    evaluateHandle: async (_fn: any, _opts: any) => ({
+      getProperty: async (_k: string) => ({ jsonValue: async () => [], asElement: () => null }),
+      dispose: async () => {},
+    }),
+  };
+  return page;
+}
+
+/** Run a wait and report how it ended and how long it took. */
+async function outcomeOf(wait: () => Promise<{ selector: string }>): Promise<{ ended: string; ms: number }> {
+  const started = Date.now();
+  try {
+    const { selector } = await wait();
+    return { ended: `found ${selector}`, ms: Date.now() - started };
+  } catch (e: any) {
+    return { ended: e instanceof MeetTurnedAwayError ? 'turned away' : String(e?.message || e).slice(0, 16), ms: Date.now() - started };
+  }
+}
 
 async function main() {
   console.log('isOffTheMeeting');
@@ -52,7 +88,11 @@ async function main() {
       await withMeetLinkRetry(async () => { tries++; throw new Error('Could not locate join button'); },
         { offTheMeeting: async () => true, reopen: async () => {}, log: () => {} });
     } catch (e: any) { message = String(e?.message || e); }
-    check('after the retries it fails with the join error, as before', [tries, message], [3, 'Could not locate join button']);
+    check('after the retries it fails with the join error, as before',
+      [tries, message], [MEET_REDIRECT_RETRIES + 1, 'Could not locate join button']);
+    // Half of the loads were refused in a cluster pod (8 of 20, 2026-12-07); ten tries leave about
+    // one join in a thousand refused throughout.
+    check('the link is opened ten times before giving up', MEET_REDIRECT_RETRIES + 1, 10);
   }
   {
     let tries = 0;
@@ -62,6 +102,53 @@ async function main() {
         { offTheMeeting: async () => false, reopen: async () => {}, log: () => {} });
     } catch (e: any) { message = String(e?.message || e); }
     check('a failure on the meeting itself is not retried', [tries, message], [1, 'Could not locate join button']);
+  }
+
+  console.log('a wait ends as soon as Google has turned the bot away');
+  {
+    const page = fakePage([]);
+    const { ended, ms } = await outcomeOf(() => waitForAnySelector(page as any, ['#name'], 120000, 'name input', async () => true));
+    check('the name input wait stops at once instead of running out its two minutes', [ended, ms < 2000], ['turned away', true]);
+  }
+  {
+    const page = fakePage([]);
+    const { ended, ms } = await outcomeOf(() => waitForLobbyCta(page as any, ['#join'], 60000, 'join button', async () => true));
+    check('the join button wait stops at once too', [ended, ms < 2000], ['turned away', true]);
+  }
+  {
+    const page = fakePage([]);
+    const { ended } = await outcomeOf(() => waitForAnySelector(page as any, ['#name'], 120000, 'name input', async () => page.polls >= 3));
+    check('a refusal that shows a few polls in ends the wait then', [ended, page.polls], ['turned away', 3]);
+  }
+  {
+    // Meet's home screen has a text field and buttons of its own.
+    const page = fakePage(['#name']);
+    const { ended } = await outcomeOf(() => waitForAnySelector(page as any, ['#name'], 120000, 'name input', async () => true));
+    check('a matching element on the page the bot was sent to is not taken for the lobby', ended, 'turned away');
+  }
+  {
+    const page = fakePage(['#name']);
+    const { ended } = await outcomeOf(() => waitForAnySelector(page as any, ['#name'], 120000, 'name input', async () => false));
+    check('on the meeting the element is found as before', ended, 'found #name');
+  }
+  {
+    const page = fakePage([]);
+    const { ended } = await outcomeOf(() => waitForAnySelector(page as any, ['#name'], 20, 'name input'));
+    check('a wait given no refusal check still runs out its time', ended, 'Could not locate');
+  }
+  {
+    const page = fakePage([]);
+    const { ended } = await outcomeOf(() => waitForAnySelector(page as any, ['#name'], 20, 'name input', async () => { throw new Error('page closed'); }));
+    check('a refusal check that fails does not end the wait', ended, 'Could not locate');
+  }
+  {
+    let tries = 0;
+    const result = await withMeetLinkRetry(async () => {
+      tries++;
+      if (tries < 2) throw new MeetTurnedAwayError('name input', MEETING);
+      return 'joined';
+    }, { offTheMeeting: async () => true, reopen: async () => {}, log: () => {} });
+    check('a wait ended early is retried like one that ran out', [result, tries], ['joined', 2]);
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

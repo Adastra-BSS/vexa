@@ -210,19 +210,50 @@ export async function describeSelectorMiss(
 }
 
 /**
+ * The page stopped being the meeting while the bot waited for a lobby element: Google refused the
+ * load ("You can't join this video call") or sent the page elsewhere. Thrown the moment it shows,
+ * so the link can be opened again without first waiting out the element's whole budget.
+ */
+export class MeetTurnedAwayError extends Error {
+  constructor(label: string, url: string) {
+    super(`Google turned the bot away from the meeting while it waited for ${label} (url=${url})`);
+    this.name = "MeetTurnedAwayError";
+  }
+}
+
+/** Asked on every poll of a lobby wait: has the page left the meeting? */
+export type TurnedAwayCheck = () => Promise<boolean>;
+
+/**
+ * Throw MeetTurnedAwayError when the check says the page left the meeting. A check that itself
+ * fails (a page mid-navigation) counts as "still on the meeting": it may only end a wait early,
+ * never fail one that would have found its element.
+ */
+async function stopIfTurnedAway(page: Page, label: string, turnedAway?: TurnedAwayCheck): Promise<void> {
+  if (!turnedAway) return;
+  let away = false;
+  try { away = await turnedAway(); } catch { /* unreadable page: keep waiting */ }
+  if (away) throw new MeetTurnedAwayError(label, page.url());
+}
+
+/**
  * Wait for the FIRST of an ordered selector list to become visible
  * (locale-agnostic selectors first, English text fallbacks last). Returns the
  * matched handle and the selector that won. On total failure: screenshot + LOUD
- * throw carrying the observed locale/URL.
+ * throw carrying the observed locale/URL. With `turnedAway`, the wait ends with
+ * MeetTurnedAwayError as soon as the page has left the meeting; it is asked before
+ * the selectors, since the page the bot was sent to has fields and buttons of its own.
  */
 export async function waitForAnySelector(
   page: Page,
   selectors: string[],
   timeoutMs: number,
-  label: string
+  label: string,
+  turnedAway?: TurnedAwayCheck
 ): Promise<{ handle: ElementHandle<Element>; selector: string }> {
   const started = Date.now();
   do {
+    await stopIfTurnedAway(page, label, turnedAway);
     const hit = await firstVisibleSelector(page, selectors);
     if (hit) {
       log(`Located ${label} via selector: ${hit.selector}`);
@@ -257,7 +288,8 @@ export async function waitForLobbyCta(
   page: Page,
   selectors: string[],
   timeoutMs: number,
-  label: string
+  label: string,
+  turnedAway?: TurnedAwayCheck
 ): Promise<{ handle: ElementHandle<Element>; selector: string }> {
   const started = Date.now();
   const graceMs = Math.min(CTA_SCAN_GRACE_MS, Math.floor(timeoutMs / 3));
@@ -266,6 +298,7 @@ export async function waitForLobbyCta(
   // no text-labelled button", never "the scan never got to look".
   let lastLabels: string[] | null = null;
   do {
+    await stopIfTurnedAway(page, label, turnedAway);
     const hit = await firstVisibleSelector(page, selectors);
     if (hit) {
       log(`Located ${label} via selector: ${hit.selector}`);
@@ -311,8 +344,12 @@ export function withPinnedMeetLocale(meetingUrl: string, locale: string): string
   }
 }
 
-/** How many more times the meeting link is opened after Google turned the bot away from it. */
-export const MEET_REDIRECT_RETRIES = 2;
+/**
+ * How many more times the meeting link is opened after Google turned the bot away from it. Each
+ * load is refused or let in on its own: 8 of 20 loads were refused in a pod on an Attend dev
+ * cluster (2026-12-07, longest run 3), so ten loads all refused is about one join in a thousand.
+ */
+export const MEET_REDIRECT_RETRIES = 9;
 const MEET_REDIRECT_SETTLE_MS = 3000;
 
 /**
@@ -550,14 +587,17 @@ export async function joinGoogleMeeting(
     log("📸 Screenshot taken: After join click (authenticated)");
   } else {
     await withMeetLinkRetry(() => joinAsGuest(), {
-      offTheMeeting: async () =>
-        isOffTheMeeting(page.url(), navUrl, await page.locator("body").innerText().catch(() => "")),
+      offTheMeeting: turnedAway,
       reopen: async () => {
         await page.goto(navUrl, { waitUntil: "domcontentloaded" });
         await page.waitForTimeout(MEET_REDIRECT_SETTLE_MS);
       },
       log,
     });
+  }
+
+  async function turnedAway(): Promise<boolean> {
+    return isOffTheMeeting(page.url(), navUrl, await page.locator("body").innerText().catch(() => ""));
   }
 
   async function joinAsGuest(): Promise<void> {
@@ -568,7 +608,8 @@ export async function joinGoogleMeeting(
       page,
       googleNameInputSelectors,
       120000,
-      "name input"
+      "name input",
+      turnedAway
     );
     log("Name input field found.");
 
@@ -590,7 +631,8 @@ export async function joinGoogleMeeting(
       page,
       googleJoinButtonSelectors,
       60000,
-      "join button"
+      "join button",
+      turnedAway
     );
     await clickHandle(joinHandle!, "ask_to_join");
     log(`${botName} joined the Google Meet Meeting.`);
