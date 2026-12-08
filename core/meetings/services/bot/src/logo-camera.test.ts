@@ -11,10 +11,12 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 import { launchPersistentBrowser, type BrowserContext } from '@vexa/remote-browser';
 import {
   DEFAULT_LOGO_CAMERA_IMAGE,
   LOGO_CAMERA_FPS,
+  LOGO_CAMERA_IMAGE_ENV,
   loadLogoCameraInitScript,
   logoCameraEnabled,
   logoCameraInitScript,
@@ -34,6 +36,32 @@ const ORIGIN = 'https://logo-camera.test/';
 /** The PNG's width and height, read from its IHDR chunk. */
 function pngSize(png: Buffer): { width: number; height: number } {
   return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+}
+
+/** A PNG of one colour, standing in for a deployment's own picture. */
+function solidPng(width: number, height: number, [r, g, b]: [number, number, number]): Buffer {
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const checksum = Buffer.alloc(4);
+    checksum.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, checksum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8; // bits per channel
+  header[9] = 2; // truecolour, no alpha
+  // Each row is a filter byte (0: none) and then its pixels.
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: width }, () => [r, g, b]).flat())]);
+  const pixels = Buffer.concat(Array.from({ length: height }, () => row));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(pixels)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
 }
 
 function switchCases(): void {
@@ -56,6 +84,73 @@ function switchCases(): void {
   const missing = loadLogoCameraInitScript('teams', { BOT_LOGO_CAMERA: 'true' }, join(tmpdir(), 'vexa-no-such-logo.png'), (m) => warnings.push(m));
   check('an unreadable logo file installs no script instead of throwing', missing === null, 'got a script');
   check('and says so once', warnings.length === 1 && warnings[0].includes('unreadable'), `got ${JSON.stringify(warnings)}`);
+}
+
+/** The deployment's own picture (BOT_LOGO_CAMERA_IMAGE) in place of the shipped logo. */
+function ownImageCases(): void {
+  console.log('own image');
+  const shipped = readFileSync(DEFAULT_LOGO_CAMERA_IMAGE).toString('base64');
+  const own = solidPng(64, 36, [200, 30, 30]).toString('base64');
+  const on = { BOT_LOGO_CAMERA: 'true' };
+
+  const script = loadLogoCameraInitScript('teams', { ...on, [LOGO_CAMERA_IMAGE_ENV]: own });
+  check('an image in the variable is the one loaded', !!script && script.includes(own) && !script.includes(shipped));
+  const padded = loadLogoCameraInitScript('teams', { ...on, [LOGO_CAMERA_IMAGE_ENV]: `\n ${own} \n` });
+  check('whitespace around it is ignored', !!padded && padded.includes(own));
+  const blank = loadLogoCameraInitScript('teams', { ...on, [LOGO_CAMERA_IMAGE_ENV]: '  ' });
+  check('an empty variable keeps the shipped logo', !!blank && blank.includes(shipped));
+  check('the image alone turns no camera on', loadLogoCameraInitScript('teams', { [LOGO_CAMERA_IMAGE_ENV]: own }) === null);
+
+  // A deployment that set its own picture must never show the shipped one by accident: a value
+  // that is not a PNG means no camera. The value is a whole image, so it stays out of the log.
+  for (const [name, value] of [
+    ['text that is not base64', 'this is not an image !!'],
+    ['base64 of something that is not a PNG', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')],
+  ] as const) {
+    const warnings: string[] = [];
+    const result = loadLogoCameraInitScript('teams', { ...on, [LOGO_CAMERA_IMAGE_ENV]: value }, DEFAULT_LOGO_CAMERA_IMAGE, (m) => warnings.push(m));
+    check(`${name} installs no script, not the shipped logo`, result === null, 'got a script');
+    check(
+      'and says so once without repeating the value',
+      warnings.length === 1 && warnings[0].includes(LOGO_CAMERA_IMAGE_ENV) && !warnings[0].includes(value),
+      `got ${JSON.stringify(warnings)}`,
+    );
+  }
+}
+
+/** The picture a page sees is the deployment's own, at its own size. */
+async function ownImagePageCases(): Promise<void> {
+  console.log('own image on the page');
+  const own = solidPng(64, 36, [200, 30, 30]).toString('base64');
+  const script = loadLogoCameraInitScript('teams', { BOT_LOGO_CAMERA: 'true', [LOGO_CAMERA_IMAGE_ENV]: own });
+  if (!script) throw new Error('logo camera script missing');
+  const stubbed = await stubbedPage(script);
+  if (!stubbed) return;
+  try {
+    const result = await stubbed.page.evaluate(async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      const video = document.createElement('video');
+      video.muted = true;
+      video.srcObject = stream;
+      await video.play();
+      await new Promise((r) => setTimeout(r, 1000));
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const g = canvas.getContext('2d')!;
+      g.drawImage(video, 0, 0);
+      return {
+        width: video.videoWidth,
+        height: video.videoHeight,
+        middle: Array.from(g.getImageData(video.videoWidth / 2, video.videoHeight / 2, 1, 1).data.slice(0, 3)),
+      };
+    });
+    check('the camera has the own image\'s size', result.width === 64 && result.height === 36, `got ${result.width}x${result.height}`);
+    const [r, g, b] = result.middle;
+    check('the frame is the own image\'s colour', r > 150 && g < 90 && b < 90, `got ${result.middle}`);
+  } finally {
+    await stubbed.close();
+  }
 }
 
 async function browserCases(): Promise<void> {
@@ -363,7 +458,9 @@ async function failureCases(): Promise<void> {
 
 async function main(): Promise<void> {
   switchCases();
+  ownImageCases();
   await browserCases();
+  await ownImagePageCases();
   await failureCases();
   if (failed) {
     console.log(`\n${failed} check(s) failed`);
