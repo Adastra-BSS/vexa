@@ -63,10 +63,21 @@ def _runtime_scheduling_env() -> dict[str, str]:
     return {k: os.environ[k] for k in (TOLERATIONS_ENV, NODE_SELECTOR_ENV) if os.environ.get(k)}
 
 
+def _without_env_values(arg: str) -> str:
+    """A kubectl argument as it may be quoted in an error: an ``--env=NAME=value`` keeps its name
+    and gives only the value's length. A workload's env carries free text, tokens and, for a bot,
+    a whole picture as base64, and the error text ends up in the runtime's log."""
+    if not arg.startswith("--env="):
+        return arg
+    name, separator, value = arg[len("--env="):].partition("=")
+    return f"--env={name}=<{len(value)} characters>" if separator else arg
+
+
 def _kubectl(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     r = subprocess.run(["kubectl", *args], capture_output=True, text=True)
     if check and r.returncode != 0:
-        raise RuntimeError(f"kubectl {' '.join(args)} failed: {r.stderr.strip()}")
+        shown = " ".join(_without_env_values(arg) for arg in args)
+        raise RuntimeError(f"kubectl {shown} failed: {r.stderr.strip()}")
     return r
 
 
