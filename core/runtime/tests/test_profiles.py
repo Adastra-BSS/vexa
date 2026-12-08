@@ -264,3 +264,11 @@ def test_meeting_bot_forwards_the_logo_camera_switch_when_set(monkeypatch):
     assert "BOT_LOGO_CAMERA" not in default_registry().get("meeting-bot").base_env
     monkeypatch.setenv("BOT_LOGO_CAMERA", "true")
     assert default_registry().get("meeting-bot").base_env["BOT_LOGO_CAMERA"] == "true"
+
+
+def test_meeting_bot_forwards_the_audio_source_switch_when_set(monkeypatch):
+    """BOT_AUDIO_SOURCE reaches the bot when a deployment sets it; unset, the bot keeps the page capture."""
+    monkeypatch.delenv("BOT_AUDIO_SOURCE", raising=False)
+    assert "BOT_AUDIO_SOURCE" not in default_registry().get("meeting-bot").base_env
+    monkeypatch.setenv("BOT_AUDIO_SOURCE", "sink")
+    assert default_registry().get("meeting-bot").base_env["BOT_AUDIO_SOURCE"] == "sink"

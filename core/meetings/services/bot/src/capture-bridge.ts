@@ -1078,7 +1078,9 @@ export async function startCaptureBridge(
             if (pcm.length && Math.sqrt(sum / pcm.length) >= mainAudioEnergyRms) {
               w.__vexaMixEnergeticMs = (w.__vexaMixEnergeticMs || 0) + (pcm.length / 16000) * 1000;
             }
-            w.__vexaPerSpeakerAudioData(0, Array.from(pcm));
+            // With the PulseAudio sink as the audio source, the sink feeds the live consumers and the
+            // page mix only meters; it feeds them again when the sink fails.
+            if (!w.__vexaSinkAudio) w.__vexaPerSpeakerAudioData(0, Array.from(pcm));
           };
           // replay: false - the re-play exists for the extension, where capturing a tab silences it
           // for the user. The bot has no listener, and a re-play is a second copy of the meeting in
@@ -1403,6 +1405,27 @@ export function startVideoDiagnostics(page: Page, log: (m: string) => void = (m)
   return () => clearInterval(timer);
 }
 
+/** Recording part interval (ms): the timeslice = the durable-upload granularity. Env-overridable
+ *  (VEXA_RECORDING_TIMESLICE_MS) so a live multi-part run can shrink it to land >=2 parts in a short
+ *  meeting (#509 A5); default 15000 (production parity). Each timeslice is a chunk uploaded the
+ *  moment it is produced (recording.ts sink), so a SIGKILL leaves every finished part durable
+ *  (#412). Invalid / non-positive values fall back to the default. */
+export function recordingTimesliceMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.VEXA_RECORDING_TIMESLICE_MS;
+  const n = raw ? parseInt(raw, 10) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : 15000;
+}
+
+/** The recording.v1 session key: every chunk of one meeting's recording, whichever capture made it. */
+export function recordingKey(inv: Invocation): string {
+  return `${inv.platform}/${inv.nativeMeetingId ?? inv.connectionId ?? 'session'}`;
+}
+
+/** Mute or unmute the page mix's feed to the live consumers (it keeps metering either way). */
+export async function setPageMixMuted(page: Page, muted: boolean): Promise<void> {
+  await page.evaluate((m) => { ((globalThis as any) as Record<string, any>).__vexaSinkAudio = m; }, muted);
+}
+
 /**
  * Start the page-side recording tap → recording.v1 chunks → the BotRecordingSink.  // L4 (O6/VM).
  *
@@ -1423,17 +1446,8 @@ export async function startRecording(
    *  expressed in. The server's first-chunk time runs a timeslice plus upload late (~17 s live). */
   onStarted?: (tMs: number) => void,
 ): Promise<() => Promise<void>> {
-  const key = `${inv.platform}/${inv.nativeMeetingId ?? inv.connectionId ?? 'session'}`;
-  // Recording part interval (ms): the MediaRecorder timeslice = the durable-upload granularity.
-  // Env-overridable (VEXA_RECORDING_TIMESLICE_MS) so a live multi-part run can shrink it to land
-  // ≥2 parts in a short meeting (#509 A5); default 15000 (production parity). Each timeslice is a
-  // chunk uploaded the moment it is produced (recording.ts sink), so a SIGKILL leaves every
-  // finished part durable (#412). Invalid / non-positive values fall back to the default.
-  const timesliceMs = ((): number => {
-    const raw = process.env.VEXA_RECORDING_TIMESLICE_MS;
-    const n = raw ? parseInt(raw, 10) : NaN;
-    return Number.isFinite(n) && n > 0 ? n : 15000;
-  })();
+  const key = recordingKey(inv);
+  const timesliceMs = recordingTimesliceMs();
   // Node-side: decode one base64 recording.v1 chunk → the per-chunk upload sink. mimeType→format.
   await page.exposeFunction('__vexaRecordingChunk', (base64: string, chunkSeq: number, isFinal: boolean, mimeType: string): void => {
     const bytes = base64 ? new Uint8Array(Buffer.from(base64, 'base64')) : new Uint8Array(0);

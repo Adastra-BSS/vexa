@@ -41,7 +41,9 @@ import { createSttFaultReporter } from './stt-faults.js';
 import { createParticipantPresence } from './participant-presence.js';
 import { startVideoRecording, wantsVideoCapture } from './video-recording.js';
 import { createSpeakerTimeline } from './speaker-timeline.js';
-import { launchBrowser, startCaptureBridge, startRecording, createSpeakController, type BrowserSession, type SpeakController } from './capture-bridge.js';
+import { launchBrowser, makeRemoteAudioEnergyTap, recordingKey, recordingTimesliceMs, setPageMixMuted, startCaptureBridge, startRecording, createSpeakController, type BrowserSession, type SpeakController } from './capture-bridge.js';
+import { audioSourceFrom, startMeetingAudio } from './audio-source.js';
+import { chromiumPlayingIntoRecordSink, spawnSinkFfmpeg, startSinkCapture } from './sink-capture.js';
 import {
   createRemoteAudioActivityTap, createSilenceAlonenessSource, resolveAloneSilenceWindowMs, resolveEmptyRoomWindowMs,
   resolveNobodyJoinedWindowMs,
@@ -358,6 +360,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     // the page.evaluate on the BLANK pre-navigation page (no VexaBrowserUtils, no audio), and the
     // subsequent goto to the meeting URL destroyed that context — so capture never attached. (L4.)
     const sess = session, bp = botPipeline, rec = recording;
+    const audioSource = audioSourceFrom(env);
+    const markRecordingStart = (tMs: number): void => { speakerTimeline.markRecordingStart(tMs); presence.markRecordingStart(tMs); };
     // In-meeting chat (jitsi lane) → a transcript.v1 `chat` segment: the sender is the
     // speaker, the wall clock is the timing (epoch seconds, like the audio lanes), and
     // `completed` is immediate — a chat line has no draft phase.
@@ -398,7 +402,21 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     // throwing into the orchestrator's leave-on-fail backstop (which would hang the bot up).
     pipeline = createLivePipeline({
       startCapture: () => startCaptureBridge(sess.page, inv, bp, signalRecorder?.sink, onChat, remoteAudioActivity, speakerTimeline, { listenTeamsChat: Boolean(commands), presence }),   // on the live meeting page
-      startRecording: rec ? () => startRecording(sess.page, inv, rec, (tMs) => { speakerTimeline.markRecordingStart(tMs); presence.markRecordingStart(tMs); }) : undefined,          // MediaRecorder → recording.v1
+      startRecording: rec || audioSource === 'sink' ? () => startMeetingAudio(audioSource, {
+        platform: inv.platform,
+        startSink: (h) => startSinkCapture({
+          spawn: () => spawnSinkFfmpeg(), timesliceMs: recordingTimesliceMs(), chromiumPlaying: chromiumPlayingIntoRecordSink,
+          onChunk: h.onChunk, onPcm: h.onPcm, onStarted: h.onStarted, onRestart: h.onRestart, onFailed: h.onFailed,
+        }),
+        startPageRecording: rec ? () => startRecording(sess.page, inv, rec, markRecordingStart) : async () => async () => { /* not recorded */ },
+        setPageMixMuted: (muted) => setPageMixMuted(sess.page, muted),
+        recordChunk: (seq, isFinal, format, bytes) => rec?.chunk(recordingKey(inv), seq, isFinal, format, bytes),
+        onRecordingStarted: markRecordingStart,
+        observeRemoteAudio: makeRemoteAudioEnergyTap(remoteAudioActivity),
+        feedMixedAudio: (pcm, tMs) => bp.feedMixedAudio(pcm, tMs),
+        remoteAudioReady: () => remoteAudioActivity.ready(),
+        log: (m) => console.log(`[bot] ${m}`),
+      }) : undefined,          // recording.v1 from the page (MediaRecorder) or the PulseAudio sink
       startVideo: wantsVideoCapture(inv)                                                    // ffmpeg x11grab → recording.v1
         ? async () => startVideoRecording(inv, (m) => console.log(`[bot] ${m}`))
         : undefined,

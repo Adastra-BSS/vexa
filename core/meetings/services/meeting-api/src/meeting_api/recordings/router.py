@@ -328,6 +328,8 @@ def build_router(
             # The video path's fragmented-mp4 master. Served as video/mp4 so a browser (and the
             # SharePoint player the harvest publishes into) plays it instead of downloading a blob.
             content_type = "video/mp4"
+        elif media_format == "ogg":
+            content_type = "audio/ogg"
         else:
             content_type = "application/octet-stream"
 

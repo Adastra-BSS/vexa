@@ -79,6 +79,6 @@ function buildWebmMaster(chunks: Buffer[]): Buffer {
  * duration metadata (meeting-api optionally injects it via ffmpeg; the desktop
  * keeps it dependency-free). Seeking is approximate; playback is correct.
  */
-export function buildRecordingMaster(format: "webm" | "wav" | "mp4", chunks: Buffer[]): Buffer {
+export function buildRecordingMaster(format: "webm" | "wav" | "mp4" | "ogg", chunks: Buffer[]): Buffer {
   return format === "wav" ? buildWavMaster(chunks) : buildWebmMaster(chunks);
 }
