@@ -306,7 +306,7 @@ export const teamsChatMessageSelectors: string[] = [
 // confirmation Leave/End cannot be outranked by a stray Close.
 export const teamsLeaveButtonMatchers: BrowserContextButtonMatcher[] = [
   // WORKING SELECTORS FIRST - confirmed from logs
-  { css: 'button[id="hangup-button"]' }, // ✅ CONFIRMED WORKING - successfully clicked in logs
+  { css: 'button[id="hangup-button"]' }, // confirmed working: successfully clicked in logs
 
   // Teams-specific leave/hangup buttons
   { css: 'button[data-tid="hangup-main-btn"]' },

@@ -65,6 +65,27 @@ function run(cmd: string, args: string[], timeoutMs = 10_000): Promise<string> {
   });
 }
 
+/**
+ * Wait until the DevTools endpoint lists the pre-join window. The bot attaches only after that:
+ * a Playwright connection made earlier, while the app shows just its main window, receives the
+ * meeting window's page event but never lists that page in `context.pages()`, while a connection
+ * made once the window exists lists it.
+ */
+async function waitForPrejoinTarget(port: number, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let titles: string[] = [];
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`);
+      const targets = (await res.json()) as Array<{ type: string; title: string }>;
+      titles = targets.filter((t) => t.type === 'page').map((t) => t.title);
+      if (titles.some((t) => t.startsWith(PREJOIN_TITLE_PREFIX))) return;
+    } catch { /* WebView2 not up yet */ }
+    await new Promise((r) => setTimeout(r, 1_000));
+  }
+  throw new Error(`the Teams pre-join window did not open within ${timeoutMs} ms (pages: ${titles.join(' | ') || 'none'})`);
+}
+
 /** The page of the meeting window: the one showing the pre-join, found by its title. */
 async function findMeetingPage(context: BrowserContext, timeoutMs: number): Promise<Page> {
   const deadline = Date.now() + timeoutMs;
@@ -139,10 +160,11 @@ export async function launchDesktopTeams(
   teams.on('exit', (code) => log(`desktop-teams: launcher process exited (code ${code})`));
   log(`desktop-teams: started Teams on the meeting deep link`);
 
-  const { context, detach } = await connectOverCdp({ endpoint: `http://127.0.0.1:${layout.devtoolsPort}`, timeoutMs: START_TIMEOUT_MS });
-  log(`desktop-teams: attached to WebView2 after ${Date.now() - startedAt} ms`);
-  const page = await findMeetingPage(context, START_TIMEOUT_MS - (Date.now() - startedAt));
+  await waitForPrejoinTarget(layout.devtoolsPort, START_TIMEOUT_MS);
   log(`desktop-teams: pre-join window open after ${Date.now() - startedAt} ms`);
+  const { context, detach } = await connectOverCdp({ endpoint: `http://127.0.0.1:${layout.devtoolsPort}`, timeoutMs: 30_000 });
+  const page = await findMeetingPage(context, 30_000);
+  log(`desktop-teams: attached to the pre-join page after ${Date.now() - startedAt} ms`);
   await installPageCode(context, page, layout, inv);
   await fitMeetingWindow(layout.display, log);
 
