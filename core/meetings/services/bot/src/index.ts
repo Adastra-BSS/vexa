@@ -41,6 +41,7 @@ import { createSttFaultReporter } from './stt-faults.js';
 import { createParticipantPresence } from './participant-presence.js';
 import { startVideoRecording, wantsVideoCapture } from './video-recording.js';
 import { createSpeakerTimeline } from './speaker-timeline.js';
+import { launchDesktopTeams, usesDesktopTeams } from './desktop-teams.js';
 import { launchBrowser, makeRemoteAudioEnergyTap, recordingKey, recordingTimesliceMs, setPageMixMuted, startCaptureBridge, startRecording, createSpeakController, type BrowserSession, type SpeakController } from './capture-bridge.js';
 import { audioSourceFrom, startMeetingAudio } from './audio-source.js';
 import { chromiumPlayingIntoRecordSink, spawnSinkFfmpeg, startSinkCapture } from './sink-capture.js';
@@ -328,18 +329,30 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   console.log(`[bot] aloneness: quiet_ms=${aloneSilenceWindowMs} empty_room_ms=${emptyRoomWindowMs} nobody_joined_ms=${nobodyJoinedWindowMs}`);
   if (speakerStreamConfig) console.log(`[bot] speaker-stream tuning enabled: ${JSON.stringify(speakerStreamConfig)}`);
 
+  // BOT_TEAMS_CLIENT=desktop: a Teams bot joins through the pinned Teams desktop app instead of
+  // its own Chromium (desktop-teams.ts). Its page is driven the same way; only its audio differs.
+  const teamsDesktop = usesDesktopTeams(inv, env);
   try {
-    session = await launchBrowser(inv);                                   // L4 (O6/VM)
+    let openMeeting: ((page: BrowserSession['page']) => Promise<void>) | undefined;
+    if (teamsDesktop) {
+      const desktop = await launchDesktopTeams(inv, env);
+      session = desktop;
+      openMeeting = desktop.openMeeting;
+    } else {
+      session = await launchBrowser(inv);                                 // L4 (O6/VM)
+    }
     // VEXA_JOIN_NOT_BEFORE rides the workload spec env (NOT invocation.v1 — the contract is
     // sealed); when set, the driver holds the join flow until it so a spawned-early bot enters
     // the lobby just before the scheduled start (jana #40).
     join = createBrowserJoinDriver(session.page, inv, {
       joinNotBefore: process.env[JOIN_NOT_BEFORE_ENV],
+      openMeeting,
     });
     botPipeline = createBotPipeline(inv, transcript, {
       // When recording, tee every STT round-trip to <session>.stt.jsonl (the capture/STT/assembly bisect).
       transcribe: signalRecorder ? wrapTranscribeWithTap(createTranscribe(inv), signalRecorder.path) : undefined,
       config: speakerStreamConfig,
+      teamsDesktop,
       // Every STT fault is counted and carried out on the terminal lifecycle event (see
       // sttFaults). Logging it here as well keeps the raw line for anyone tailing the container.
       onError: (e) => { sttFaults.record(e); console.error(`[bot] pipeline fault: ${String(e)}`); },
@@ -360,7 +373,9 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     // the page.evaluate on the BLANK pre-navigation page (no VexaBrowserUtils, no audio), and the
     // subsequent goto to the meeting URL destroyed that context — so capture never attached. (L4.)
     const sess = session, bp = botPipeline, rec = recording;
-    const audioSource = audioSourceFrom(env);
+    // The desktop client plays the meeting from its native media engine: the sink is the only
+    // place it can be heard.
+    const audioSource = teamsDesktop ? 'sink' : audioSourceFrom(env);
     const markRecordingStart = (tMs: number): void => { speakerTimeline.markRecordingStart(tMs); presence.markRecordingStart(tMs); };
     // In-meeting chat (jitsi lane) → a transcript.v1 `chat` segment: the sender is the
     // speaker, the wall clock is the timing (epoch seconds, like the audio lanes), and
@@ -417,7 +432,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
         remoteAudioReady: () => remoteAudioActivity.ready(),
         log: (m) => console.log(`[bot] ${m}`),
       }) : undefined,          // recording.v1 from the page (MediaRecorder) or the PulseAudio sink
-      startVideo: wantsVideoCapture(inv)                                                    // ffmpeg x11grab → recording.v1
+      startVideo: wantsVideoCapture(inv, env, { teamsDesktop })                                                    // ffmpeg x11grab → recording.v1
         ? async () => startVideoRecording(inv, (m) => console.log(`[bot] ${m}`))
         : undefined,
       engine: bp,

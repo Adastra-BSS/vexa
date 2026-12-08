@@ -154,6 +154,9 @@ def default_registry() -> ProfileRegistry:
             # sink: the bot hears the meeting on its PulseAudio sink (bot src/audio-source.ts) instead
             # of inside the page; anything else keeps the page capture.
             "BOT_AUDIO_SOURCE",
+            # desktop: a Teams bot joins through the pinned Teams desktop app under Wine (bot
+            # src/desktop-teams.ts), which only the desktop bot image carries.
+            "BOT_TEAMS_CLIENT",
             "RECORD_VIDEO",
             "RECORD_SEGMENT_SECONDS",
             "VIDEO_RESOLUTION",

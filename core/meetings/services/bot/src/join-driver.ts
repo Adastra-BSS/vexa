@@ -60,7 +60,11 @@ function joinPlatform(p: string): JoinPlatform {
 export function createBrowserJoinDriver(
   page: Page,
   inv: Invocation,
-  opts?: { joinNotBefore?: string },
+  opts?: {
+    joinNotBefore?: string;
+    /** The client opens the meeting itself (the Teams desktop app); see @vexa/join JoinOptions. */
+    openMeeting?: (page: Page) => Promise<void>;
+  },
 ): JoinDriver {
   const platform = joinPlatform(inv.platform);
   return {
@@ -78,6 +82,7 @@ export function createBrowserJoinDriver(
           passcode: inv.passcode,                      // zoom passcode screen / jitsi room password
           authenticated: inv.authenticated,            // join as a signed-in user (persistent context)
           waitingRoomTimeoutMs: inv.automaticLeave?.waitingRoomTimeout,
+          openMeeting: opts?.openMeeting,
           hooks: { onState: (s: JoinState) => { const bs = mapState(s); if (bs) void report(bs); } },
         });
       } catch (e) {

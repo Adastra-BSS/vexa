@@ -266,6 +266,14 @@ def test_meeting_bot_forwards_the_logo_camera_switch_when_set(monkeypatch):
     assert default_registry().get("meeting-bot").base_env["BOT_LOGO_CAMERA"] == "true"
 
 
+def test_meeting_bot_forwards_the_teams_client_switch_when_set(monkeypatch):
+    """BOT_TEAMS_CLIENT reaches the bot when a deployment sets it; unset, Teams bots use the browser."""
+    monkeypatch.delenv("BOT_TEAMS_CLIENT", raising=False)
+    assert "BOT_TEAMS_CLIENT" not in default_registry().get("meeting-bot").base_env
+    monkeypatch.setenv("BOT_TEAMS_CLIENT", "desktop")
+    assert default_registry().get("meeting-bot").base_env["BOT_TEAMS_CLIENT"] == "desktop"
+
+
 def test_meeting_bot_forwards_the_audio_source_switch_when_set(monkeypatch):
     """BOT_AUDIO_SOURCE reaches the bot when a deployment sets it; unset, the bot keeps the page capture."""
     monkeypatch.delenv("BOT_AUDIO_SOURCE", raising=False)

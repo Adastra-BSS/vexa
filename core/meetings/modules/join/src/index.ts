@@ -67,6 +67,10 @@ export interface JoinOptions {
    *  (e.g. from @vexa/remote-browser); the brick skips guest name-entry. */
   authenticated?: boolean;
   waitingRoomTimeoutMs?: number;
+  /** Teams only: brings `page` to the meeting's pre-join instead of navigating it to meetingUrl.
+   *  For a client that opens meetings itself (the Teams desktop app's deep link). Run on every
+   *  join attempt, the retry's included. */
+  openMeeting?: (page: Page) => Promise<void>;
   /** turn on the live debug view (VNC pixels on Linux, CDP control anywhere) */
   debug?: boolean;
   hooks?: Partial<Hooks>;
@@ -109,6 +113,7 @@ export async function joinMeeting(page: Page, opts: JoinOptions): Promise<JoinRe
     authenticated: opts.authenticated,
     uiInteractionMode: opts.uiInteractionMode,
     automaticLeave: { waitingRoomTimeout: opts.waitingRoomTimeoutMs ?? 180_000 },
+    ...(opts.openMeeting ? { openMeeting: opts.openMeeting } : {}),
   };
 
   let debugInfo;

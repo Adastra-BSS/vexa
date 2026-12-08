@@ -1,4 +1,4 @@
-# Multi-step ACR task definition, run by `az acr run`: these five images (plus the join-env
+# Multi-step ACR task definition, run by `az acr run`: these six images (plus the join-env
 # base) and the Helm chart. This file owns WHAT gets built; the caller owns which commit and
 # which channel.
 #
@@ -74,6 +74,17 @@ steps:
       -t {{.Run.Registry}}/vexa-bot:{{.Values.channel}}-{{.Run.Commit}}
       .
     when: ["join-env"]
+  # The bot with the pinned Teams desktop client (BOT_TEAMS_CLIENT=desktop), built on the bot
+  # image just above. Its prefix build runs Windows code, so it needs this amd64 builder.
+  - id: bot-desktop
+    build: >-
+      -f core/meetings/services/bot/Dockerfile.desktop
+      --build-arg BOT_IMAGE={{.Run.Registry}}/vexa-bot:{{.Values.channel}}-{{.Run.Commit}}
+      --build-arg VEXA_IMAGE_VERSION={{.Run.Commit}}
+      -t {{.Run.Registry}}/vexa-bot-desktop:{{.Values.channel}}
+      -t {{.Run.Registry}}/vexa-bot-desktop:{{.Values.channel}}-{{.Run.Commit}}
+      .
+    when: ["bot"]
 
   - id: push-images
     push:
@@ -87,7 +98,9 @@ steps:
       - "{{.Run.Registry}}/vexa-runtime:{{.Values.channel}}-{{.Run.Commit}}"
       - "{{.Run.Registry}}/vexa-bot:{{.Values.channel}}"
       - "{{.Run.Registry}}/vexa-bot:{{.Values.channel}}-{{.Run.Commit}}"
-    when: ["gateway", "admin-api", "meeting-api", "runtime", "bot"]
+      - "{{.Run.Registry}}/vexa-bot-desktop:{{.Values.channel}}"
+      - "{{.Run.Registry}}/vexa-bot-desktop:{{.Values.channel}}-{{.Run.Commit}}"
+    when: ["gateway", "admin-api", "meeting-api", "runtime", "bot", "bot-desktop"]
 
   # The chart goes LAST on purpose: consumers anchor on the newest chart tag, so a chart
   # tag existing means every image of that commit is already pushed. The logic lives in

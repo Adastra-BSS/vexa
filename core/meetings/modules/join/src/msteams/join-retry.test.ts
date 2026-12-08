@@ -110,7 +110,7 @@ function mockTeams(attempts: Attempt[], url = 'https://teams.microsoft.com/light
 const MEETUP_JOIN_URL =
   'https://teams.microsoft.com/l/meetup-join/19%3ameeting_REDACTED%40thread.v2/0?context=%7b%7d';
 
-async function driveJoin(attempts: Attempt[], url?: string) {
+async function driveJoin(attempts: Attempt[], url?: string, opener?: (page: any) => Promise<void>) {
   const teams = mockTeams(attempts, url);
   const states: string[] = [];
   const t0 = vnow;
@@ -123,6 +123,7 @@ async function driveJoin(attempts: Attempt[], url?: string) {
       platform: 'teams',
       botName: 'Vexa Bot',
       waitingRoomTimeoutMs: 10_000,
+      openMeeting: opener,
       hooks: {
         onState: (s) => {
           states.push(s);
@@ -221,6 +222,17 @@ const RETRY_LOG = 'reopening the join link';
     check('healthy join -> the link is opened once', r.gotos === 1, true);
     check('healthy join -> no retry logged', r.logs.some((l) => l.includes(RETRY_LOG)), false);
     check(`healthy join -> one record "1/2:admitted": ${r.records}`, r.records === '1/2:admitted', true);
+  }
+
+  // 9. A client that opens meetings itself (the Teams desktop app): its opener brings each attempt
+  // to the pre-join, and the page is never navigated to the link.
+  {
+    let opens = 0;
+    const r = await driveJoin(['blank', 'admitted'], undefined, async (page) => { opens += 1; await page.goto(); });
+    check('own opener, stalled then healthy -> admitted', r.result?.admitted === true, true);
+    check('own opener -> run once per attempt', opens === 2, true);
+    check('own opener -> no navigation to the link is logged', r.logs.some((l) => l.startsWith('Step 1: Navigating')), false);
+    check('own opener -> no "Continue on this browser" wait', r.logs.some((l) => l.includes('Continue on this browser')), false);
   }
 
   (Date as any).now = realDateNow;

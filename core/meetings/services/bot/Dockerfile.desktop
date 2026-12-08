@@ -1,0 +1,120 @@
+# syntax=docker/dockerfile:1.7
+# ==============================================================================
+# @vexa/bot with the Teams desktop client (BOT_TEAMS_CLIENT=desktop).
+#
+# The bot built by ./Dockerfile, plus the Teams desktop app and its WebView2 runtime, pinned by
+# version and hash, running under Wine. A Teams bot on this image joins through that app
+# (src/desktop-teams.ts), so the Teams client changes only when this file does. Every other
+# platform still runs the bot's own Chromium, which this image carries unchanged.
+#
+# Ubuntu 24.04 rather than the bot's Playwright base: the Wine fixes in desktop/ are binary patches
+# bound to the one Wine build below, which WineHQ publishes for noble. The bot's built workspace and
+# its node binary come from the bot image as they are.
+#
+# Build context = the repo root, after ./Dockerfile was built and tagged as BOT_IMAGE:
+#   docker build -f core/meetings/services/bot/Dockerfile.desktop --build-arg BOT_IMAGE=<tag> .
+# The prefix is built at image build time and runs Windows code, so build on amd64 (ACR).
+#
+# Re-pinning Teams: change the TEAMS_ and WV2_ args, rebuild, and re-locate each patch in
+# desktop/patch_teams.py; desktop/missing_imports.py lists the Windows imports Wine lacks.
+# ==============================================================================
+
+ARG BOT_IMAGE=vexa-bot:local
+
+FROM --platform=linux/amd64 ubuntu:24.04 AS shims
+RUN apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 && rm -rf /var/lib/apt/lists/*
+COPY core/meetings/services/bot/desktop/nullwinrt.c /src/nullwinrt.c
+RUN x86_64-w64-mingw32-gcc -O2 -shared -nostartfiles -Wl,--entry,DllMain -Wl,--kill-at \
+      -o /src/nullwinrt.dll /src/nullwinrt.c -lkernel32
+
+FROM ${BOT_IMAGE} AS bot
+
+FROM --platform=linux/amd64 ubuntu:24.04 AS runtime
+ARG WINE_VERSION=12.0~rc1~noble-1
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN dpkg --add-architecture i386 \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+ && mkdir -pm755 /etc/apt/keyrings \
+ && curl -fsSL https://dl.winehq.org/wine-builds/winehq.key | gpg --dearmor -o /etc/apt/keyrings/winehq-archive.key \
+ && curl -fsSL -o /etc/apt/sources.list.d/winehq-noble.sources https://dl.winehq.org/wine-builds/ubuntu/dists/noble/winehq-noble.sources \
+ && apt-get update \
+ && apt-get install -y --install-recommends \
+      winehq-devel=${WINE_VERSION} wine-devel=${WINE_VERSION} wine-devel-amd64=${WINE_VERSION} wine-devel-i386=${WINE_VERSION} \
+ && apt-get install -y --no-install-recommends \
+      xvfb xauth x11-utils xdotool fluxbox \
+      pulseaudio pulseaudio-utils ffmpeg socat \
+      cabextract unzip winbind procps \
+      fonts-dejavu fonts-liberation \
+      libegl1 libgl1 libgl1-mesa-dri libgbm1 python3-minimal \
+ && rm -rf /var/lib/apt/lists/*
+
+# Wine fixes Teams needs, applied to the builtin DLLs. Wine loads its builtins only from this
+# folder, so the fixes are edits to these files; each script says what it works around.
+ARG WINE_DLLS=/opt/wine-devel/lib/wine/x86_64-windows
+COPY core/meetings/services/bot/desktop/ /opt/desktop/
+COPY --from=shims /src/nullwinrt.dll /opt/desktop/nullwinrt.dll
+RUN python3 /opt/desktop/patch_shlwapi.py ${WINE_DLLS}/shlwapi.dll \
+ && python3 /opt/desktop/patch_return_zero.py ${WINE_DLLS}/kernel32.dll \
+      RegisterApplicationRecoveryCallback RegisterApplicationRestart WerGetFlags WerSetFlags \
+ && python3 /opt/desktop/add_export.py ${WINE_DLLS}/kernel32.dll FindPackagesByPackageFamily \
+      UnregisterApplicationRecoveryCallback WerRegisterAdditionalProcess ClosePackageInfo \
+      OpenPackageInfoByFullName=15700 GetPackageInfo=15700 FormatApplicationUserModelId=122 \
+ && python3 /opt/desktop/add_export.py ${WINE_DLLS}/d3d11.dll \
+      CreateDirect3D11DeviceFromDXGIDevice=0x80004001 CreateDirect3D11SurfaceFromDXGISurface=0x80004001 \
+ && python3 /opt/desktop/add_export.py ${WINE_DLLS}/mfplat.dll \
+      MFCreateMediaTypeFromProperties=0x80004001 MFCreatePropertiesFromMediaType=0x80004001 \
+ && python3 /opt/desktop/add_export.py ${WINE_DLLS}/powrprof.dll \
+      PowerReadACValue=2 PowerUnregisterFromEffectivePowerModeNotifications \
+ && python3 /opt/desktop/add_export.py ${WINE_DLLS}/user32.dll CalculatePopupWindowPosition \
+ && python3 /opt/desktop/add_export.py ${WINE_DLLS}/userenv.dll DeriveAppContainerSidFromAppContainerName=0x80004001 \
+ && python3 /opt/desktop/add_export.py ${WINE_DLLS}/wer.dll OpenThreadWaitChainSession GetThreadWaitChain \
+      CloseThreadWaitChainSession RegisterWaitChainCOMCallback \
+ && python3 /opt/desktop/add_export.py ${WINE_DLLS}/wtsapi32.dll WTSSetRenderHint=0x80004001 \
+ && python3 /opt/desktop/patch_kernelbase_apc.py ${WINE_DLLS}/kernelbase.dll \
+ && cp /opt/desktop/nullwinrt.dll /opt/desktop/mfsensorgroup.dll \
+ && python3 /opt/desktop/add_export.py /opt/desktop/mfsensorgroup.dll MFCreateSensorGroup=0x80004001
+
+# The bot itself: the built workspace, its capture bundle, the baked model cache and the node it
+# was built with, carried unchanged from the bot image.
+COPY --from=bot /usr/bin/node /usr/bin/node
+COPY --from=bot /app /app
+COPY --from=bot /opt/hf-cache /opt/hf-cache
+COPY --from=bot /ms-playwright /ms-playwright
+# Bots of every other platform still launch the bundled Chromium, whose system libraries the bot's
+# Playwright base image carried; Playwright installs the same set for this distribution.
+RUN node --version \
+ && node "$(ls -d /app/node_modules/.pnpm/playwright-core@*/node_modules/playwright-core | head -1)/cli.js" install-deps chromium \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -m -u 1001 -s /bin/bash bot && chmod +x /opt/desktop/*.sh
+USER bot
+ENV HOME=/home/bot WINEPREFIX=/home/bot/.wine WINEARCH=win64 WINEDEBUG=-all \
+    TEAMS_DIR=/home/bot/.wine/drive_c/teams TEAMS_DEVTOOLS_PORT=9222 \
+    XDG_RUNTIME_DIR=/tmp/xdg-bot \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright DISPLAY=:99 NODE_ENV=production \
+    VEXA_HF_CACHE=/opt/hf-cache
+
+# The pinned Microsoft builds: Teams by its versioned URL, the WebView2 Fixed Version Runtime by
+# its own, both checked against the hashes they were tested with. Downloaded in the same step that
+# installs them, so the installers never stay in a layer.
+ARG TEAMS_VERSION=26304.1215.5447.8183
+ARG TEAMS_MSIX_SHA256=362506e203577279707c2f45df25790229d498d2b487ed3e1fb7aeaf2799819f
+ARG WV2_VERSION=158.0.4370.61
+ARG WV2_CAB_URL=https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/fb04cb1e-4719-4b6d-adbd-c0733f160944/Microsoft.WebView2.FixedVersionRuntime.158.0.4370.61.x64.cab
+ARG WV2_CAB_SHA256=46f5d06fa2d0709513f0e92df5ece1d95acd22b2748bb17385bd35e8b0514567
+RUN mkdir /tmp/ms && cd /tmp/ms \
+ && curl -fsSL -o MSTeams-x64.msix "https://statics.teams.cdn.office.net/production-windows-x64/${TEAMS_VERSION}/MSTeams-x64.msix" \
+ && curl -fsSL -o "Microsoft.WebView2.FixedVersionRuntime.${WV2_VERSION}.x64.cab" "$WV2_CAB_URL" \
+ && printf '%s  %s\n%s  %s\n' "$TEAMS_MSIX_SHA256" MSTeams-x64.msix \
+      "$WV2_CAB_SHA256" "Microsoft.WebView2.FixedVersionRuntime.${WV2_VERSION}.x64.cab" | sha256sum -c - \
+ && xvfb-run -a /opt/desktop/setup-prefix.sh /tmp/ms/MSTeams-x64.msix "/tmp/ms/Microsoft.WebView2.FixedVersionRuntime.${WV2_VERSION}.x64.cab" \
+ && rm -rf /tmp/ms \
+ && test -f "$TEAMS_DIR/ms-teams.exe"
+
+ARG VEXA_IMAGE_VERSION=unknown
+ENV VEXA_IMAGE_VERSION=${VEXA_IMAGE_VERSION}
+WORKDIR /app
+EXPOSE 6080
+ENTRYPOINT ["/opt/desktop/entrypoint-desktop.sh"]

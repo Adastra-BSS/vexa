@@ -92,6 +92,8 @@ spec:
               value: {{ .Values.runtime.logoCamera | default "" | quote }}
             - name: BOT_AUDIO_SOURCE
               value: {{ .Values.runtime.audioSource | default "" | quote }}
+            - name: BOT_TEAMS_CLIENT
+              value: {{ .Values.runtime.teamsClient | default "" | quote }}
             - name: BOT_SPEAKER_MIN_AUDIO_SEC
               value: {{ .Values.runtime.speakerStream.minAudioSec | default "" | quote }}
             - name: BOT_SPEAKER_SUBMIT_INTERVAL_SEC

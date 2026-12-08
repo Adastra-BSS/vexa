@@ -35,8 +35,8 @@ export type { S3Config } from './session-store';
 export { getAuthenticatedBrowserArgs, getBrowserSessionArgs, CDP_DEBUG_ARGS } from './args';
 
 // The one true persistent-context launch
-export { launchPersistentBrowser } from './browser';
-export type { LaunchPersistentOptions } from './browser';
+export { launchPersistentBrowser, connectOverCdp } from './browser';
+export type { LaunchPersistentOptions, ConnectOverCdpOptions } from './browser';
 // Re-export the Playwright handles this brick's API traffics in, so consumers (the bot
 // composition root + its adapters) type against ONE Page/BrowserContext without a direct
 // playwright dependency of their own.

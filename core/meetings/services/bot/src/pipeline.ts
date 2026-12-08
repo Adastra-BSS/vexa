@@ -453,10 +453,13 @@ export function createBotPipeline(
     /** Where the lane's own typed observations go (the turn-spine switch). Wired at the
      *  composition root to the capture-signal recorder's observations sidecar. */
     onObservation?: (source: string, obs: Record<string, unknown>, tMs?: number) => void;
+    /** The Teams desktop client: its media engine is native, so there is no browser WebRTC to
+     *  read contributing sources from, and Teams takes the mixed lane like Zoom. */
+    teamsDesktop?: boolean;
   } = {},
 ): BotPipeline {
   const transcribe = opts.transcribe ?? createTranscribe(inv);
-  if (inv.platform === 'teams') {
+  if (inv.platform === 'teams' && !opts.teamsDesktop) {
     return createTeamsBotPipeline(
       transcribe, sink, opts.onError, opts.createTeamsTranscriber, opts.onObservation, inv.botName,
     );

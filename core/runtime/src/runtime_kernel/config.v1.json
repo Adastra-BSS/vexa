@@ -255,6 +255,15 @@
    ]
   },
   {
+   "key": "BOT_TEAMS_CLIENT",
+   "class": "defaulted",
+   "default": "(unset - browser)",
+   "description": "desktop: a Teams bot joins through the pinned Teams desktop app under Wine and hears the meeting on its PulseAudio sink; needs the desktop bot image (vexa-bot-desktop); anything else keeps the bot's own Chromium; forwarded to spawned bots when set",
+   "targets": [
+    "helm"
+   ]
+  },
+  {
    "key": "BOT_SPEAKER_MIN_AUDIO_SEC",
    "class": "defaulted",
    "default": "(unset — bot default)",

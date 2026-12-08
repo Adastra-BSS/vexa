@@ -302,6 +302,10 @@ runtime:
   # the page plays it through. Empty or anything else keeps today's page capture. A sink that cannot
   # start falls back to the page capture on its own.
   audioSource: ""
+  # "desktop": Teams bots join through the pinned Teams desktop app under Wine instead of the bot's
+  # own Chromium; they always hear the meeting on the sink, and RECORD_VIDEO records them too.
+  # Needs browserImage to be the desktop bot image (vexa-bot-desktop). Empty keeps the browser.
+  teamsClient: ""
   # Requests/limits stamped onto every SPAWNED bot Pod (emitted as both requests AND limits).
   # Empty = no resources block, today's behaviour - but then a dedicated bot pool's cluster
   # autoscaler has nothing to scale on and every bot bin-packs onto one node. The memory limit

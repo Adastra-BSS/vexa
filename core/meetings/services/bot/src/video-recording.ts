@@ -12,7 +12,8 @@
  * and skipped rather than retried forever — losing one 15-second fragment degrades the recording,
  * whereas blocking the queue would lose everything after it.
  *
- * Gating: `recordingEnabled`, RECORD_VIDEO=true on the deployment, and a Google Meet meeting. The env
+ * Gating: `recordingEnabled`, RECORD_VIDEO=true on the deployment, and a Google Meet meeting or a
+ * Teams meeting joined through the desktop client. The env
  * is the switch because the capture cost is a deployment property (a bot pool sized for audio cannot
  * absorb an encode). `captureModes` is not: meeting-api sends ["audio", "video"] with every recorded
  * meeting, so reading it recorded the screen everywhere, RECORD_VIDEO off included. Meet only, because
@@ -26,9 +27,16 @@ import * as fs from 'fs';
 import { RecordingService, VideoRecordingService, VIDEO_MEDIA_FORMAT } from '@vexa/recording';
 import type { Invocation } from './config.js';
 
-/** True when this invocation should capture the display as well as the audio. */
-export function wantsVideoCapture(inv: Invocation, env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(inv.recordingEnabled) && env.RECORD_VIDEO === 'true' && inv.platform === 'google_meet';
+/** True when this invocation should capture the display as well as the audio. The Teams desktop
+ *  client decodes Teams video in its own media engine and draws it in the window, so a Teams
+ *  meeting joined through it is recorded too. */
+export function wantsVideoCapture(
+  inv: Invocation,
+  env: NodeJS.ProcessEnv = process.env,
+  client: { teamsDesktop?: boolean } = {},
+): boolean {
+  const drawsVideo = inv.platform === 'google_meet' || (inv.platform === 'teams' && Boolean(client.teamsDesktop));
+  return Boolean(inv.recordingEnabled) && env.RECORD_VIDEO === 'true' && drawsVideo;
 }
 
 /**

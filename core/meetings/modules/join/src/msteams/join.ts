@@ -233,9 +233,17 @@ export async function joinMicrosoftTeams(
   // The navigation budget is deliberately generous: a cold Chromium loading Teams on a loaded
   // host can exceed 60s, and a goto that times out here kills the bot BEFORE it reaches the
   // waiting room, so the run is stamped `join_failure` and the lobby budget never applies.
-  log(`Step 1: Navigating to Teams meeting: ${meetingUrl}`);
-  await page.goto(meetingUrl, { waitUntil: 'domcontentloaded', timeout: TEAMS_NAVIGATION_TIMEOUT_MS });
-  await page.waitForTimeout(500);
+  // A client that opens meetings itself (the Teams desktop app, by deep link) hands in a page
+  // that is already on the pre-join, and its own opener instead of the navigation.
+  const openMeeting = botConfig.openMeeting as ((page: Page) => Promise<void>) | undefined;
+  if (openMeeting) {
+    log("Step 1: Opening the Teams meeting through the client's own opener");
+    await openMeeting(page);
+  } else {
+    log(`Step 1: Navigating to Teams meeting: ${meetingUrl}`);
+    await page.goto(meetingUrl, { waitUntil: 'domcontentloaded', timeout: TEAMS_NAVIGATION_TIMEOUT_MS });
+    await page.waitForTimeout(500);
+  }
 
   // Fix 2: Propagate JOINING callback failure — bot must NOT proceed if server rejected
   await callJoiningCallback(botConfig);
@@ -247,8 +255,9 @@ export async function joinMicrosoftTeams(
   if (isMicrosoftLoginUrl(page.url())) throw authRedirectError(page.url());
   const requestedHost = meetingOriginHost(meetingUrl);
 
-  log("Step 2: Looking for 'Continue on this browser' button...");
-  try {
+  // The launcher page that offers "Continue on this browser" exists only in a browser.
+  if (!openMeeting) try {
+    log("Step 2: Looking for 'Continue on this browser' button...");
     const continueButton = page.locator(teamsContinueButtonSelectors[0]).first();
     await continueButton.waitFor({ timeout: 10000 });
     await continueButton.click();
