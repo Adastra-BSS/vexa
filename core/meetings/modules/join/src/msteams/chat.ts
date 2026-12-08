@@ -57,11 +57,16 @@ export type TeamsChatSendResult =
     }
   | { ok: false; reason: TeamsChatFailure; detail?: string };
 
+/** The compose box's first appearance after the pane opens: the Teams desktop client, rendering in
+ *  software under Wine, took 7.4 s on a fresh join; the web client a second or two. */
+export const TEAMS_CHAT_INPUT_TIMEOUT_MS = 20_000;
+
 export interface TeamsChatSendOptions {
   /** How long to wait for a usable chat button (default TEAMS_CHAT_BUTTON_TIMEOUT_MS). Right
    *  after admission Teams is still building the guest's chat. */
   buttonTimeoutMs?: number;
-  /** How long to wait for the compose box after opening the pane. */
+  /** How long to wait for the compose box after opening the pane (default
+   *  TEAMS_CHAT_INPUT_TIMEOUT_MS). */
   inputTimeoutMs?: number;
   /** How long with no Chat button before a parked chat pane is brought back on-screen (default
    *  TEAMS_CHAT_REVEAL_AFTER_MS). */
@@ -256,7 +261,7 @@ const failure = (f: PaneFailure) => ({ ok: false as const, reason: f.reason, ...
 async function openPane(chatPage: ChatPage, options: TeamsChatSendOptions): Promise<PaneOpening> {
   const {
     buttonTimeoutMs = TEAMS_CHAT_BUTTON_TIMEOUT_MS,
-    inputTimeoutMs = 5000,
+    inputTimeoutMs = TEAMS_CHAT_INPUT_TIMEOUT_MS,
     pollMs = 250,
     revealAfterMs = TEAMS_CHAT_REVEAL_AFTER_MS,
   } = options;
@@ -402,7 +407,7 @@ export async function sendTeamsChatMessage(
  */
 export async function refreshTeamsChatPane(page: ChatPage | Page, options: TeamsChatSendOptions = {}): Promise<TeamsChatOpenResult> {
   const chatPage = page as ChatPage;
-  const { inputTimeoutMs = 5000, pollMs = 250 } = options;
+  const { inputTimeoutMs = TEAMS_CHAT_INPUT_TIMEOUT_MS, pollMs = 250 } = options;
   try {
     if (await findCompose(chatPage)) {
       const button = await firstVisible(chatPage, teamsChatButtonSelectors);
