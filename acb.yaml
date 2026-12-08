@@ -85,6 +85,9 @@ steps:
       -t {{.Run.Registry}}/vexa-bot-desktop:{{.Values.channel}}-{{.Run.Commit}}
       .
     when: ["bot"]
+    # Two Microsoft downloads, a Wine prefix boot and the Playwright system libraries: well past
+    # the 600 s step default.
+    timeout: 3600
 
   - id: push-images
     push:

@@ -13,7 +13,8 @@
 #
 # Build context = the repo root, after ./Dockerfile was built and tagged as BOT_IMAGE:
 #   docker build -f core/meetings/services/bot/Dockerfile.desktop --build-arg BOT_IMAGE=<tag> .
-# The prefix is built at image build time and runs Windows code, so build on amd64 (ACR).
+# The prefix is built at image build time and runs Windows code, so build on amd64 (ACR). No
+# --platform on FROM: the ACR task dependency scanner refuses it.
 #
 # Re-pinning Teams: change the TEAMS_ and WV2_ args, rebuild, and re-locate each patch in
 # desktop/patch_teams.py; desktop/missing_imports.py lists the Windows imports Wine lacks.
@@ -21,7 +22,7 @@
 
 ARG BOT_IMAGE=vexa-bot:local
 
-FROM --platform=linux/amd64 ubuntu:24.04 AS shims
+FROM ubuntu:24.04 AS shims
 RUN apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 && rm -rf /var/lib/apt/lists/*
 COPY core/meetings/services/bot/desktop/nullwinrt.c /src/nullwinrt.c
 RUN x86_64-w64-mingw32-gcc -O2 -shared -nostartfiles -Wl,--entry,DllMain -Wl,--kill-at \
@@ -29,7 +30,7 @@ RUN x86_64-w64-mingw32-gcc -O2 -shared -nostartfiles -Wl,--entry,DllMain -Wl,--k
 
 FROM ${BOT_IMAGE} AS bot
 
-FROM --platform=linux/amd64 ubuntu:24.04 AS runtime
+FROM ubuntu:24.04 AS runtime
 ARG WINE_VERSION=12.0~rc1~noble-1
 ENV DEBIAN_FRONTEND=noninteractive
 
