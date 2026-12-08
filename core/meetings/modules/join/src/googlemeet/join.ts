@@ -15,6 +15,7 @@ import { HumanizedInteractor, MOCAP_LIBRARY } from "./humanized";
 import { AdmissionError } from "../shared/admission";
 import { resolveBotUiLocale } from "../browser-args";
 import { LOGO_CAMERA_START_TIMEOUT_MS, keepsCameraOnForLogo } from "../shared/logo-camera";
+import { describeLobbyPage, waitingPageLogDue } from "./waiting-page";
 
 /** Thrown when authenticated mode detects a signed-out browser profile. Extends AdmissionError so
  *  the JoinDriver's single `instanceof` catch maps the typed `auth_session_missing` outcome to a
@@ -184,6 +185,21 @@ async function observedPageContext(page: Page): Promise<string> {
   }
 }
 
+/** The page's visible text; a page that cannot be read counts as empty. */
+async function visiblePageText(page: Page): Promise<string> {
+  try { return await page.locator("body").innerText(); } catch { return ""; }
+}
+
+/**
+ * Write the lobby page's visible text to the log when a line is due (see waiting-page.ts). Returns
+ * when the last line was written, for the next call.
+ */
+async function logLobbyPage(page: Page, label: string, elapsedMs: number, lastLoggedMs: number | null): Promise<number | null> {
+  if (!waitingPageLogDue(elapsedMs, lastLoggedMs)) return lastLoggedMs;
+  log(describeLobbyPage(label, page.url(), await visiblePageText(page), elapsedMs));
+  return elapsedMs;
+}
+
 /**
  * Screenshot + compose the LOUD failure message for a total selector miss
  * (no-fallbacks.md — a missing control fails with a logged reason + screenshot,
@@ -202,6 +218,8 @@ export async function describeSelectorMiss(
   const shot = `/app/storage/screenshots/bot-checkpoint-${label.replace(/[^a-z0-9]+/gi, "-")}-not-found.png`;
   try { await page.screenshot({ path: shot, fullPage: true }); } catch { /* best-effort */ }
   log(`📸 Screenshot: ${label} not found by any of ${selectors.length} selectors (tried: ${selectors.join(" | ")})`);
+  // The screenshot stays in the pod; the log line is what survives it.
+  log(describeLobbyPage(label, page.url(), await visiblePageText(page), timeoutMs));
   const context = await observedPageContext(page);
   const seen = candidateLabels === null
     ? ""
@@ -252,6 +270,7 @@ export async function waitForAnySelector(
   turnedAway?: TurnedAwayCheck
 ): Promise<{ handle: ElementHandle<Element>; selector: string }> {
   const started = Date.now();
+  let pageLoggedMs: number | null = null;
   do {
     await stopIfTurnedAway(page, label, turnedAway);
     const hit = await firstVisibleSelector(page, selectors);
@@ -259,6 +278,7 @@ export async function waitForAnySelector(
       log(`Located ${label} via selector: ${hit.selector}`);
       return hit;
     }
+    pageLoggedMs = await logLobbyPage(page, label, Date.now() - started, pageLoggedMs);
     await page.waitForTimeout(SELECTOR_POLL_MS);
   } while (Date.now() - started < timeoutMs);
 
@@ -297,6 +317,7 @@ export async function waitForLobbyCta(
   // null until the scan has actually run: "(none)" must mean "the lobby showed
   // no text-labelled button", never "the scan never got to look".
   let lastLabels: string[] | null = null;
+  let pageLoggedMs: number | null = null;
   do {
     await stopIfTurnedAway(page, label, turnedAway);
     const hit = await firstVisibleSelector(page, selectors);
@@ -304,6 +325,7 @@ export async function waitForLobbyCta(
       log(`Located ${label} via selector: ${hit.selector}`);
       return hit;
     }
+    pageLoggedMs = await logLobbyPage(page, label, Date.now() - started, pageLoggedMs);
     if (Date.now() - started >= graceMs && polls % CTA_SCAN_EVERY_POLLS === 0) {
       const scan = await scanLobbyPrimaryCta(page);
       lastLabels = scan.labels;

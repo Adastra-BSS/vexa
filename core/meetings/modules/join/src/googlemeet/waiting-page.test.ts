@@ -8,7 +8,7 @@
  * Run: npx tsx src/googlemeet/waiting-page.test.ts
  */
 
-import { WAITING_PAGE_TEXT_LIMIT, describeWaitingPage, waitingPageLogDue } from './waiting-page';
+import { WAITING_PAGE_TEXT_LIMIT, describeLobbyPage, describeWaitingPage, waitingPageLogDue } from './waiting-page';
 
 let passed = 0, failed = 0;
 function check(name: string, actual: unknown, expected: unknown) {
@@ -31,6 +31,19 @@ check('an empty page is said to be empty, not left out',
 }
 check('a quote in the page text cannot end the line early',
   describeWaitingPage(URL, 'He said "hello"', 10000), `[waiting-page] 10s url=${URL} text="He said 'hello'"`);
+
+// Attend dev-rukhun, 2026-12-08, Vexa meeting 8bab070c: the page stayed on the meeting link for two
+// minutes with neither the name field nor Google's refusal text, and the log did not say what it showed.
+console.log('describeLobbyPage');
+check('the line names the element the bot is waiting for',
+  describeLobbyPage('name input', URL, 'Getting ready...\nYou\'ll be able to join in just a moment', 10000),
+  `[lobby-page] 10s waiting for name input url=${URL} text="Getting ready... | You'll be able to join in just a moment"`);
+check('an empty lobby page is said to be empty',
+  describeLobbyPage('join button', URL, '', 120000), `[lobby-page] 120s waiting for join button url=${URL} text="(none)"`);
+{
+  const line = describeLobbyPage('name input', URL, 'x'.repeat(WAITING_PAGE_TEXT_LIMIT + 500), 10000);
+  check('a long lobby page is cut the same way', line.endsWith('..."'), true);
+}
 
 console.log('waitingPageLogDue');
 check('nothing is written in the first seconds, while the knock is still being sent', waitingPageLogDue(4000, null), false);
