@@ -3,6 +3,7 @@ import { log, randomDelay, callJoiningCallback } from "../_host";
 import { BotConfig } from "../_host";
 import {
   googleNameInputSelectors,
+  googleContinueAsGuestSelectors,
   googleJoinButtonSelectors,
   googleMicrophoneButtonSelectors,
   googleCameraButtonSelectors,
@@ -255,22 +256,53 @@ async function stopIfTurnedAway(page: Page, label: string, turnedAway?: TurnedAw
 }
 
 /**
+ * A lobby step that stands between the bot and the element it waits for: a button the page shows
+ * first, which has to be clicked before the element appears.
+ */
+export interface LobbyStepInTheWay {
+  selectors: string[];
+  label: string;
+  click: (handle: ElementHandle<Element>) => Promise<void>;
+}
+
+/** The page swaps the button for the next screen a moment after the click; until then it is left alone. */
+export const GUEST_GATE_RECLICK_MS = 5000;
+
+/**
+ * Click the step in the way when it shows, at most once per GUEST_GATE_RECLICK_MS. Returns when it
+ * was last clicked. A click that fails is logged and the wait goes on: the element may still appear.
+ */
+async function clearStepInTheWay(page: Page, step: LobbyStepInTheWay | undefined, lastClickedAt: number | null): Promise<number | null> {
+  if (!step) return lastClickedAt;
+  if (lastClickedAt !== null && Date.now() - lastClickedAt < GUEST_GATE_RECLICK_MS) return lastClickedAt;
+  const hit = await firstVisibleSelector(page, step.selectors);
+  if (!hit) return lastClickedAt;
+  log(`Lobby shows '${step.label}' first (via selector: ${hit.selector}); clicking it.`);
+  try { await step.click(hit.handle); } catch (e) { log(`Clicking '${step.label}' failed (${e}); still waiting.`); }
+  return Date.now();
+}
+
+/**
  * Wait for the FIRST of an ordered selector list to become visible
  * (locale-agnostic selectors first, English text fallbacks last). Returns the
  * matched handle and the selector that won. On total failure: screenshot + LOUD
  * throw carrying the observed locale/URL. With `turnedAway`, the wait ends with
  * MeetTurnedAwayError as soon as the page has left the meeting; it is asked before
  * the selectors, since the page the bot was sent to has fields and buttons of its own.
+ * With `inTheWay`, a button the lobby shows before the element is clicked whenever the
+ * element itself is not there yet.
  */
 export async function waitForAnySelector(
   page: Page,
   selectors: string[],
   timeoutMs: number,
   label: string,
-  turnedAway?: TurnedAwayCheck
+  turnedAway?: TurnedAwayCheck,
+  inTheWay?: LobbyStepInTheWay
 ): Promise<{ handle: ElementHandle<Element>; selector: string }> {
   const started = Date.now();
   let pageLoggedMs: number | null = null;
+  let stepClickedAt: number | null = null;
   do {
     await stopIfTurnedAway(page, label, turnedAway);
     const hit = await firstVisibleSelector(page, selectors);
@@ -278,6 +310,7 @@ export async function waitForAnySelector(
       log(`Located ${label} via selector: ${hit.selector}`);
       return hit;
     }
+    stepClickedAt = await clearStepInTheWay(page, inTheWay, stepClickedAt);
     pageLoggedMs = await logLobbyPage(page, label, Date.now() - started, pageLoggedMs);
     await page.waitForTimeout(SELECTOR_POLL_MS);
   } while (Date.now() - started < timeoutMs);
@@ -631,7 +664,12 @@ export async function joinGoogleMeeting(
       googleNameInputSelectors,
       120000,
       "name input",
-      turnedAway
+      turnedAway,
+      {
+        selectors: googleContinueAsGuestSelectors,
+        label: "Continue as guest",
+        click: (handle) => clickHandle(handle, "continue_as_guest"),
+      }
     );
     log("Name input field found.");
 
