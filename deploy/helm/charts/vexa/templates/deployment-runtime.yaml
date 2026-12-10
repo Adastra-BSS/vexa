@@ -1,4 +1,11 @@
 {{- if .Values.runtime.enabled }}
+{{- /* logoCameraImage is one env string in this container and in every bot Pod. Over Linux's
+128 KiB cap the runtime itself cannot start, so a value past what a 64 KiB PNG encodes to
+(87384 base64 characters) fails the render instead of the rollout. */}}
+{{- $logoCameraImageMax := 87384 }}
+{{- if gt (len (.Values.runtime.logoCameraImage | default "")) $logoCameraImageMax }}
+{{- fail (printf "runtime.logoCameraImage is %d characters, at most %d fit (a PNG of at most 64 KiB as base64)" (len .Values.runtime.logoCameraImage) $logoCameraImageMax) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
