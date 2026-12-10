@@ -53,7 +53,10 @@ async function warmUpTeamsMediaDevices(page: Page): Promise<void> {
 }
 
 /**
- * Wait for the anonymous pre-join screen.
+ * Wait for the anonymous pre-join screen, clicking through whatever stands in front of it: the
+ * launcher's "Continue on this browser" and the "Continue without audio or video" modal. A link
+ * that opens straight on the pre-join screen has neither, so both are looked for on every pass
+ * and never waited for.
  *
  * The loop watches the URL as well as the DOM: Teams can bounce the meetup-join to the Microsoft
  * sign-in host at any point (it is a client-side navigation, so it happens mid-wait as readily as
@@ -133,7 +136,7 @@ async function waitForTeamsPreJoinReadiness(
     const continueVisible = await page.locator(teamsContinueButtonSelectors[0]).first().isVisible().catch(() => false);
     if (continueVisible && continueClickAttempts < 2) {
       continueClickAttempts += 1;
-      log(`ℹ️ Continue button still visible, clicking again (attempt ${continueClickAttempts})...`);
+      log(`ℹ️ 'Continue on this browser' button visible, clicking (attempt ${continueClickAttempts})...`);
       try {
         await page.locator(teamsContinueButtonSelectors[0]).first().click();
       } catch {}
@@ -186,19 +189,7 @@ export async function joinMicrosoftTeams(
   if (isMicrosoftLoginUrl(page.url())) throw authRedirectError(page.url());
   const requestedHost = meetingOriginHost(meetingUrl);
 
-  log("Step 2: Looking for 'Continue on this browser' button...");
-  try {
-    const continueButton = page.locator(teamsContinueButtonSelectors[0]).first();
-    await continueButton.waitFor({ timeout: 10000 });
-    await continueButton.click();
-    log("✅ Clicked 'Continue on this browser' button");
-    // Brief wait before pre-join readiness loop takes over
-    await page.waitForTimeout(500);
-  } catch (error) {
-    log("ℹ️ Continue button not found, continuing...");
-  }
-
-  log("Step 2.5: Waiting for Teams pre-join controls...");
+  log("Step 2: Waiting for Teams pre-join controls...");
   await waitForTeamsPreJoinReadiness(page, 45000, requestedHost);
 
   // NOTE: Steps 3-5 configure the pre-join screen BEFORE clicking "Join now".
@@ -206,14 +197,18 @@ export async function joinMicrosoftTeams(
   // We must configure all of these before clicking "Join now" in Step 6.
 
   log("Step 3: Camera handling...");
-  // Turn camera off to be unobtrusive
+  // Turn camera off to be unobtrusive. The pre-join screen is rendered by now, so a toggle that
+  // is not on it is a camera that is off or absent - nothing to wait for.
   try {
-    const cameraButton = page.locator(teamsCameraButtonSelectors[0]);
-    await cameraButton.waitFor({ timeout: 5000 });
-    await cameraButton.click();
-    log("✅ Camera turned off");
+    const cameraButton = page.locator(teamsCameraButtonSelectors[0]).first();
+    if (await cameraButton.isVisible().catch(() => false)) {
+      await cameraButton.click({ timeout: 5000 });
+      log("✅ Camera turned off");
+    } else {
+      log("ℹ️ Camera already off or not present");
+    }
   } catch (error) {
-    log("ℹ️ Camera button not found or already off");
+    log("ℹ️ Could not turn the camera off, continuing...");
   }
 
   log("Step 4: Trying to set display name...");
