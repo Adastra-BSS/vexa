@@ -1,6 +1,7 @@
 /**
  * A still logo as the bot's camera, so its video tile shows the logo instead of the platform's
- * default avatar (BOT_LOGO_CAMERA=true).
+ * default avatar (BOT_LOGO_CAMERA=true). The picture is the one shipped in assets/, or the
+ * deployment's own (BOT_LOGO_CAMERA_IMAGE).
  *
  * A guest in a Teams or Google Meet call has no profile picture; the only image it can show is a
  * video stream. The script is installed for the platforms whose join flow then leaves the camera
@@ -23,6 +24,15 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 
 /** The logo frame shipped with the bot: src/ and dist/ both sit next to assets/. */
 export const DEFAULT_LOGO_CAMERA_IMAGE = resolve(HERE, '../assets/logo-camera.png');
+
+/**
+ * A deployment's own picture in place of the shipped logo: a whole PNG as base64. It travels as
+ * an env variable because that is the one channel the runtime has to every bot it spawns, on
+ * Kubernetes and Docker alike. Empty or unset keeps the shipped logo.
+ */
+export const LOGO_CAMERA_IMAGE_ENV = 'BOT_LOGO_CAMERA_IMAGE';
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 export const LOGO_CAMERA_FPS = 5;
 
@@ -164,8 +174,10 @@ export function logoCameraInitScript(png: Buffer, fps: number = LOGO_CAMERA_FPS)
 
 /**
  * The init script to install for a meeting on this platform, or null when it gets no logo camera.
- * A logo file that cannot be read means no camera, never a failed launch: the join then reports
- * that the pre-join screen offers no camera, and the bot joins without a picture.
+ * A picture that cannot be used means no camera, never a failed launch: the join then reports
+ * that the pre-join screen offers no camera, and the bot joins without a picture. That holds for
+ * the deployment's own image too. It does not fall back to the shipped logo, which would put
+ * another brand's picture on a bot whose deployment asked for its own.
  */
 export function loadLogoCameraInitScript(
   platform: Platform,
@@ -174,6 +186,17 @@ export function loadLogoCameraInitScript(
   warn: (m: string) => void = (m) => console.warn(m),
 ): string | null {
   if (!keepsCameraOnForLogo(platform, env)) return null;
+  const own = (env[LOGO_CAMERA_IMAGE_ENV] || '').trim();
+  if (own) {
+    // Buffer.from never rejects base64, it skips what it cannot read, so the PNG signature is
+    // what tells an image from anything else. The value is a whole image: only its size is logged.
+    const png = Buffer.from(own, 'base64');
+    if (!png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+      warn(`[LogoCamera] ${LOGO_CAMERA_IMAGE_ENV} (${own.length} characters) is not a base64 PNG, joining without a camera`);
+      return null;
+    }
+    return logoCameraInitScript(png);
+  }
   let png: Buffer;
   try {
     png = readFileSync(imagePath);

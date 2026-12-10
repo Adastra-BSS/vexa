@@ -14,6 +14,10 @@ would contain `--command -- /app/vexa-bot/entrypoint.sh` and the assertions belo
 """
 from __future__ import annotations
 
+import subprocess
+
+import pytest
+
 import runtime_kernel.k8s_backend as k8s_backend
 from runtime_kernel import default_registry
 from runtime_kernel.k8s_backend import K8sBackend
@@ -68,3 +72,26 @@ def test_k8s_run_still_replaces_entrypoint_for_a_profile_that_has_a_command(monk
     run_argv = calls[0]
     i = run_argv.index("--command")
     assert run_argv[i:] == ["--command", "--", "python", "-m", "worker"]
+
+
+def test_a_failed_kubectl_names_the_env_it_passed_without_its_values(monkeypatch):
+    """The error text reaches the runtime's log and the caller's failure reason. A workload's env
+    carries free text and, for a bot, a whole picture as base64 (BOT_LOGO_CAMERA_IMAGE): the
+    names say which workload it was, the values have no place in a log."""
+    picture = "iVBORw0KGgo" + "A" * 20000
+
+    def failing_run(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="pods is forbidden: exceeded quota")
+
+    monkeypatch.setattr(k8s_backend.subprocess, "run", failing_run)
+
+    with pytest.raises(RuntimeError) as failure:
+        k8s_backend._kubectl(
+            "run", "bot-1", "--image=bot:1", "--env=BOT_LOGO_CAMERA", f"--env=BOT_LOGO_CAMERA_IMAGE={picture}"
+        )
+
+    message = str(failure.value)
+    assert picture not in message
+    assert "--env=BOT_LOGO_CAMERA_IMAGE=<" in message
+    assert "run bot-1 --image=bot:1" in message
+    assert "exceeded quota" in message

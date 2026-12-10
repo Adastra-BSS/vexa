@@ -372,4 +372,25 @@ else
   echo "  FAIL: default render lost its tag-based meeting-api image"; fail=1
 fi
 
+# logoCameraImage is one env string in the runtime and every bot Pod; over Linux's 128 KiB cap the
+# runtime cannot start. The chart refuses anything longer than a 64 KiB PNG as base64 (87384 chars).
+LOGO_FILE="$(mktemp)"
+head -c 87384 /dev/zero | tr '\0' 'A' > "$LOGO_FILE"
+if helm template vexa "$CHART" -n vexa -f "$CHART/values-test.yaml" \
+    --set-file runtime.logoCameraImage="$LOGO_FILE" --show-only templates/deployment-runtime.yaml >/dev/null 2>&1; then
+  echo "  OK: logoCameraImage of a 64 KiB PNG renders"
+else
+  echo "  FAIL: logoCameraImage of a 64 KiB PNG was refused"; fail=1
+fi
+printf 'A' >> "$LOGO_FILE"
+if LOGO_ERR="$(helm template vexa "$CHART" -n vexa -f "$CHART/values-test.yaml" \
+    --set-file runtime.logoCameraImage="$LOGO_FILE" --show-only templates/deployment-runtime.yaml 2>&1)"; then
+  echo "  FAIL: logoCameraImage one character too long still rendered"; fail=1
+elif grep -q 'runtime.logoCameraImage is 87385 characters' <<< "$LOGO_ERR"; then
+  echo "  OK: logoCameraImage one character too long fails the render"
+else
+  echo "  FAIL: logoCameraImage too long failed without saying why: $LOGO_ERR"; fail=1
+fi
+rm -f "$LOGO_FILE"
+
 [ "$fail" -eq 0 ] && { echo "gate:helm PASS"; exit 0; } || { echo "gate:helm FAIL"; exit 1; }

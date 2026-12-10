@@ -297,6 +297,11 @@ runtime:
   # "true": a Teams or Google Meet bot shows a still logo as its camera instead of joining with the
   # camera off. Empty or anything else keeps it off.
   logoCamera: ""
+  # The picture that camera shows, for a deployment with its own: a PNG as base64, best set with
+  # --set-file from a file holding the encoded image. Empty keeps the logo shipped in the bot
+  # image. It is stamped into the runtime's env and every bot Pod's, and Linux caps one env
+  # string at 128 KiB, so keep the PNG under 64 KiB: a longer value fails the render.
+  logoCameraImage: ""
   # Requests/limits stamped onto every SPAWNED bot Pod (emitted as both requests AND limits).
   # Empty = no resources block, today's behaviour - but then a dedicated bot pool's cluster
   # autoscaler has nothing to scale on and every bot bin-packs onto one node. The memory limit

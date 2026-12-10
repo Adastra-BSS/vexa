@@ -151,6 +151,9 @@ def default_registry() -> ProfileRegistry:
             "BOT_CHAT_KEEPALIVE",
             # true: the bot's camera shows its logo instead of staying off (bot src/logo-camera.ts).
             "BOT_LOGO_CAMERA",
+            # The deployment's own picture for that camera, a PNG as base64; unset, the bot shows
+            # the logo it ships with.
+            "BOT_LOGO_CAMERA_IMAGE",
             "RECORD_VIDEO",
             "RECORD_SEGMENT_SECONDS",
             "VIDEO_RESOLUTION",
