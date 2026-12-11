@@ -20,7 +20,10 @@
  *      captureStream() is captured once, not once per rescan;
  *   6. the recorder is never restarted: one MediaRecorder, on the mixer's stable stream, so the
  *      recording stays one continuous file;
- *   7. when every track has ended (the meeting is closing), the buffered tail is flushed once.
+ *   7. when every track has ended (the meeting is closing), the buffered tail is flushed once;
+ *   8. a stream the bot tapped from Teams' renderer is recorded beside the tracks - a join can carry
+ *      the meeting there instead of in any page element (Attend dev, 2026-12-03) - and its
+ *      never-ending track does not hold back the closing flush.
  *
  * Run: npx tsx src/recording-tap.reconnect.test.ts
  */
@@ -168,10 +171,17 @@ async function main() {
   check('is captured once, not once per rescan', captured.captureCalls, 1);
   check('...and mixed in', mixed().includes('captured'), true);
 
+  console.log('\n=== Teams plays the meeting through its renderer, which the bot tapped ===');
+  (globalThis as any).window.__vexaTeamsRenderedStreams = [new FakeMediaStream([new FakeTrack('renderer')])];
+  tick();
+  check('the tapped renderer is mixed in', mixed().includes('renderer'), true);
+  tick();
+  check('...once', sourcesMade.get('renderer'), 1);
+
   console.log('\n=== everyone leaves: every track ends ===');
   for (const t of [alice, carol, bobAgain, dave, screenAudio]) t.end();
   tick();
-  check('the mix is empty', mixed(), []);
+  check('only the renderer, which never ends, is left in the mix', mixed(), ['renderer']);
   check('the recorder flushes its buffered tail once', recorders[0]?.requestDataCalls, 1);
   tick();
   check('...and not again on the next rescan', recorders[0]?.requestDataCalls, 1);

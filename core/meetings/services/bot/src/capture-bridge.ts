@@ -46,6 +46,7 @@ import type { ParticipantPresence } from './participant-presence.js';
 import type { SpeakerTimeline } from './speaker-timeline.js';
 import { createTtsPlayback } from './tts-playback.js';
 import { wantsVideoCapture } from './video-recording.js';
+import { loadLogoCameraInitScript } from './logo-camera.js';
 
 /** Float32 PCM → base64 of its little-endian bytes — the EXACT codec wire payload, so a stored
  *  captured-signal.v1 frame round-trips through @vexa/capture-codec (encode→decode→same PCM). */
@@ -271,6 +272,9 @@ export function makeCsrcSink(
    *  sidecar can never disagree about when an edge happened — which is the whole basis on which a
    *  replay reproduces a live run. Optional: the gmeet lane has no server-side mix to consult. */
   consume?: (ev: { csrc: number; active: boolean; tMs: number; audioLevel?: number }) => void,
+  /** Aloneness: a source becoming active is a remote participant speaking, whatever the captured
+   *  PCM reads. */
+  activity?: RemoteAudioActivityTap,
 ): {
   sink: (csrc: number, active: boolean, tMs?: number, audioLevel?: number, rtpTimestamp?: number) => void;
   crossed: () => number;
@@ -302,6 +306,9 @@ export function makeCsrcSink(
       // fixture does not contain is an edge no replay can ever reproduce.
       try { consume?.({ csrc, active, tMs: t, ...(typeof audioLevel === 'number' ? { audioLevel } : {}) }); }
       catch { /* the spine must not break capture either */ }
+      if (active) {
+        try { activity?.observeRemoteSource(); } catch { /* aloneness must not break capture */ }
+      }
     },
   };
 }
@@ -613,6 +620,10 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
 
   // Voice-agent gate the page reads to decide whether to keep the mic hot (production parity).
   await context.addInitScript(`window.__vexa_voice_agent_enabled = ${!!inv.voiceAgentEnabled};`);
+  // The logo camera (BOT_LOGO_CAMERA) must exist before the meeting page first queries devices.
+  // Only where the join flow keeps the camera on for it; every other platform gets no camera.
+  const logoCamera = loadLogoCameraInitScript(inv.platform);
+  if (logoCamera) await context.addInitScript(logoCamera);
   // Inject the page-side capture bundle on every navigation (defines window.VexaBrowserUtils).
   await context.addInitScript({ path: BROWSER_UTILS_PATH }).catch(() => {
     // The bundle may be loaded by other means in some images; capture wiring degrades to the
@@ -646,6 +657,149 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
       report('error: ' + msg);
     });
   })();`).catch(() => { /* never fatal at launch */ });
+
+  // Which media path the platform chose, read off the WebRTC APIs it calls rather than its own
+  // logs: Teams' newer stack builds peer connections with encodedInsertableStreams and pulls
+  // encoded frames off each receiver (createEncodedStreams / RTCRtpScriptTransform) to decode them
+  // in WASM, and logs nothing when that works. The frame line says whether this page has
+  // SharedArrayBuffer at all, which that decoder needs. Installed before the remote-audio hook so
+  // the hook wraps this proxy, not the other way round. Capped so a long call cannot flood stdout.
+  if (inv.platform === 'teams') await context.addInitScript(`(() => {
+    if (window.__vexaMediaPathProbe) return;
+    window.__vexaMediaPathProbe = true;
+    var left = 60;
+    var say = function (m) { if (left-- > 0) { try { console.log('[vexabrowser] media-path ' + m); } catch (e) {} } };
+    var isTop = false; try { isTop = window.top === window; } catch (e) {}
+    say('frame top=' + isTop + ' path=' + location.pathname + ' coi=' + self.crossOriginIsolated + ' sab=' + typeof SharedArrayBuffer);
+    var kindOf = function (x) { try { return (x && x.track && x.track.kind) || '?'; } catch (e) { return '?'; } };
+    if (typeof window.RTCPeerConnection === 'function') {
+      window.RTCPeerConnection = new Proxy(window.RTCPeerConnection, { construct: function (t, a, nt) {
+        var c = a && a[0];
+        say('peerconnection encodedInsertableStreams=' + !!(c && c.encodedInsertableStreams));
+        return Reflect.construct(t, a, nt);
+      } });
+    }
+    if (typeof window.RTCRtpScriptTransform === 'function') {
+      window.RTCRtpScriptTransform = new Proxy(window.RTCRtpScriptTransform, { construct: function (t, a, nt) {
+        var o = ''; try { o = JSON.stringify(a && a[1]).slice(0, 160); } catch (e) {}
+        say('script-transform options=' + o);
+        return Reflect.construct(t, a, nt);
+      } });
+    }
+    ['RTCRtpReceiver', 'RTCRtpSender'].forEach(function (n) {
+      var p = window[n] && window[n].prototype;
+      if (!p) return;
+      if (typeof p.createEncodedStreams === 'function') {
+        var ces = p.createEncodedStreams;
+        p.createEncodedStreams = function () { say(n + '.createEncodedStreams kind=' + kindOf(this)); return ces.apply(this, arguments); };
+      }
+      var d = Object.getOwnPropertyDescriptor(p, 'transform');
+      if (d && d.set) {
+        Object.defineProperty(p, 'transform', { configurable: true, enumerable: d.enumerable, get: d.get,
+          set: function (v) { say(n + '.transform set kind=' + kindOf(this)); return d.set.call(this, v); } });
+      }
+    });
+    if (window.AudioWorklet && AudioWorklet.prototype.addModule) {
+      var am = AudioWorklet.prototype.addModule;
+      AudioWorklet.prototype.addModule = function (url) {
+        var u = String(url).slice(0, 120);
+        var r = am.apply(this, arguments);
+        r.then(function () { say('audioworklet ok ' + u); }, function (e) { say('audioworklet failed ' + u + ' ' + e); });
+        return r;
+      };
+    }
+  })();`).catch(() => { /* never fatal at launch */ });
+
+  // Teams' newer media stack (see the media-path probe above) can play remote audio without the
+  // WebRTC tracks: it pulls the encoded frames off each receiver, decodes them in a WASM worklet and
+  // plays the result through its own renderer AudioWorkletNode, leaving every mirrored track
+  // digitally silent. A join does not stay on one output: a call can move from the renderer to the
+  // tracks once it becomes a group call. So the renderer's output is tapped into a MediaStream here,
+  // and both the live mix and the recording take it beside the tracks. The old stack builds no such
+  // node, so its capture is untouched. The level lines say whether the tap carries sound.
+  if (inv.platform === 'teams') {
+    await context.addInitScript(`(() => {
+      if (window.__vexaRenderTapInstalled || typeof window.AudioWorkletNode !== 'function') return;
+      window.__vexaRenderTapInstalled = true;
+      window.__vexaTeamsRenderedStreams = window.__vexaTeamsRenderedStreams || [];
+      var left = 40;
+      var say = function (m) { if (left-- > 0) { try { console.log('[vexabrowser] render-tap ' + m); } catch (e) {} } };
+      window.AudioWorkletNode = new Proxy(window.AudioWorkletNode, { construct: function (t, a, nt) {
+        var node = Reflect.construct(t, a, nt);
+        var name = String(a && a[1]);
+        say('worklet-node ' + name + ' inputs=' + node.numberOfInputs + ' outputs=' + node.numberOfOutputs);
+        if (/render/i.test(name) && node.numberOfOutputs > 0) {
+          try {
+            var ctx = node.context;
+            var dest = ctx.createMediaStreamDestination();
+            node.connect(dest);
+            window.__vexaTeamsRenderedStreams.push(dest.stream);
+            var an = ctx.createAnalyser();
+            an.fftSize = 2048;
+            node.connect(an);
+            var buf = new Float32Array(an.fftSize);
+            var peak = 0, ticks = 0;
+            var timer = setInterval(function () {
+              an.getFloatTimeDomainData(buf);
+              var sum = 0;
+              for (var i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+              peak = Math.max(peak, Math.sqrt(sum / buf.length));
+              if (++ticks % 10 === 0) { say('level ' + name + ' rms_peak_5s=' + peak.toFixed(4) + ' ctx=' + ctx.state + '@' + ctx.sampleRate); peak = 0; }
+              if (ticks > 600) clearInterval(timer);
+            }, 500);
+            say('tapped ' + name + ' stream=' + dest.stream.id);
+          } catch (e) { say('tap failed ' + name + ': ' + e); }
+        }
+        return node;
+      } });
+    })();`).catch(() => { /* never fatal at launch */ });
+
+    // Which output carries the meeting differs between joins on the newer stack: some play it
+    // through the renderer above, others through a page media element while the renderer stays
+    // silent. The recorder reads the elements and the live capture reads the renderer, so each can
+    // be silent while the other is not. Every element's level is logged beside the renderer's.
+    await context.addInitScript(`(() => {
+      if (window.__vexaElementLevelInstalled) return;
+      window.__vexaElementLevelInstalled = true;
+      var left = 80;
+      var say = function (m) { if (left-- > 0) { try { console.log('[vexabrowser] element-level ' + m); } catch (e) {} } };
+      var probes = new Map();
+      var ctx = null;
+      var scans = 0;
+      var timer = setInterval(function () {
+        if (++scans > 30) { clearInterval(timer); return; }
+        try {
+          if (!ctx) ctx = new AudioContext();
+          if (ctx.state === 'suspended') ctx.resume().catch(function () {});
+          var els = Array.prototype.slice.call(document.querySelectorAll('audio, video'));
+          var parts = [];
+          els.forEach(function (el, i) {
+            var s = el.srcObject;
+            var kind = s instanceof MediaStream ? 'stream' : (el.currentSrc ? 'src' : 'none');
+            var tracks = s instanceof MediaStream ? s.getAudioTracks() : [];
+            tracks.forEach(function (t) {
+              if (t.readyState !== 'live') return;
+              var p = probes.get(t.id);
+              if (!p) {
+                var an = ctx.createAnalyser();
+                an.fftSize = 2048;
+                ctx.createMediaStreamSource(new MediaStream([t])).connect(an);
+                p = { an: an, buf: new Float32Array(2048) };
+                probes.set(t.id, p);
+              }
+              p.an.getFloatTimeDomainData(p.buf);
+              var sum = 0;
+              for (var k = 0; k < p.buf.length; k++) sum += p.buf[k] * p.buf[k];
+              parts.push(el.tagName.toLowerCase() + i + (el.muted ? '/muted' : '') + (el.paused ? '/paused' : '')
+                + ':' + String(t.label || t.id).slice(0, 12) + '=' + Math.sqrt(sum / p.buf.length).toFixed(4));
+            });
+            if (!tracks.length) parts.push(el.tagName.toLowerCase() + i + ':' + kind);
+          });
+          say('scan ' + scans + ' elements=' + els.length + ' ' + parts.join(' '));
+        } catch (e) { say('scan failed: ' + e); }
+      }, 10000);
+    })();`).catch(() => { /* never fatal at launch */ });
+  }
 
   // Zoom/Teams expose NO per-participant <audio> in the DOM — install the WebRTC hook so each
   // remote audio track is mirrored into a hidden <audio> element (→ __vexaCapturedRemoteAudioStreams)
@@ -769,6 +923,7 @@ export async function startCaptureBridge(
   const { sink: onCsrc, crossed: csrcBridgeCrossed } = makeCsrcSink(
     telemetry, undefined,
     mixed ? (ev) => pipeline.recordTransportEvent?.(ev) : undefined,
+    activity,
   );
   // Every typed observation the capture path produces, teed to the fixture instead of dying with
   // the pod. Page-side producers call __vexaObservation alongside their existing log line; the
@@ -822,7 +977,10 @@ export async function startCaptureBridge(
       // mix ONLY the mainAudio track. Jitsi keeps combining all tracks (its topology isn't witnessed).
       const setupMix = (): void => {
         let streams = (w.__vexaCapturedRemoteAudioStreams || []) as Array<any>;
-        if (isTeams && streams.length) {
+        // The render tap's streams (installed pre-navigation): present only on Teams' newer media
+        // stack, whose WebRTC tracks carry nothing.
+        const rendered = (w.__vexaTeamsRenderedStreams || []) as Array<any>;
+        if (isTeams && (streams.length || rendered.length)) {
           // selectTeamsMixStreams (bundled via VexaBrowserUtils) prefers the server mix and FAILS OPEN
           // if it never appears — see its doc for why an unconditional preference is the more
           // dangerous bug. Kept out of this callback so the page and its unit test run one
@@ -863,8 +1021,13 @@ export async function startCaptureBridge(
               graceMs: mainAudioGraceMs,
               mainAudioSilent: !!w.__vexaTeamsMainAudioDead,
               mainAudioCapturedMs: w.__vexaMixCaptureStartedMs ? Date.now() - w.__vexaMixCaptureStartedMs : 0,
+              rendered,
             });
-            if (sel.outcome === 'main-audio') { w.__vexaTeamsNoMainSince = null; }
+            if (sel.outcome === 'renderer' && w.__vexaTeamsRenderedCount !== rendered.length) {
+              w.__vexaTeamsRenderedCount = rendered.length;
+              w.logBot?.('[mixed] capturing the Teams renderer output (' + rendered.length + ' stream(s)) beside the WebRTC tracks');
+            }
+            if (sel.outcome === 'main-audio' || sel.outcome === 'renderer') { w.__vexaTeamsNoMainSince = null; }
             else { w.__vexaTeamsNoMainSince = w.__vexaTeamsNoMainSince || Date.now(); }
             // Re-emitted on EVERY falling-back rescan, deliberately: the latched one-shot warning it
             // replaces meant a bot capturing the wrong thing said so once and looked healthy after.

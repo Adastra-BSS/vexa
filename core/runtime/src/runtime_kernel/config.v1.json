@@ -237,6 +237,24 @@
    ]
   },
   {
+   "key": "BOT_LOGO_CAMERA",
+   "class": "defaulted",
+   "default": "(unset - off)",
+   "description": "true: a Teams or Google Meet bot streams a still logo as its camera and its join leaves the camera on; anything else keeps the camera off; forwarded to spawned bots when set",
+   "targets": [
+    "helm"
+   ]
+  },
+  {
+   "key": "BOT_LOGO_CAMERA_IMAGE",
+   "class": "defaulted",
+   "default": "(unset - the logo shipped in the bot image)",
+   "description": "the picture the logo camera streams, a whole PNG as base64, for a deployment that shows its own instead of the shipped logo; a value that is not a PNG leaves the bot without a camera; forwarded to spawned bots when set",
+   "targets": [
+    "helm"
+   ]
+  },
+  {
    "key": "BOT_SPEAKER_MIN_AUDIO_SEC",
    "class": "defaulted",
    "default": "(unset — bot default)",

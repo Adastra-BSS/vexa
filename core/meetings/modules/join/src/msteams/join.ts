@@ -1,11 +1,13 @@
 import { Page } from "playwright";
 import { log, callJoiningCallback } from "../_host";
+import { LOGO_CAMERA_START_TIMEOUT_MS, keepsCameraOnForLogo } from "../shared/logo-camera";
 import { BotConfig } from "../_host";
 import {
   teamsContinueButtonSelectors,
   teamsContinueWithoutMediaSelectors,
   teamsJoinButtonSelectors,
   teamsCameraButtonSelectors,
+  teamsCameraSwitchSelectors,
   teamsVideoOptionsButtonSelectors,
   teamsNameInputSelectors,
   teamsComputerAudioRadioSelectors,
@@ -20,6 +22,7 @@ import {
   isMicrosoftLoginUrl,
   meetingOriginHost,
 } from "./auth-redirect";
+import { TeamsPreJoinTimeoutError, TEAMS_PREJOIN_READY_TIMEOUT_MS } from "./prejoin-timeout";
 
 // NOTE vs the monolith: the WebRTC remote-audio hook and the voice-agent
 // virtual-camera flow are RECORDING/HOST concerns and stay outside this brick.
@@ -63,16 +66,17 @@ async function warmUpTeamsMediaDevices(page: Page): Promise<void> {
  * before the first tick). A sign-in page is terminal on sight — waiting out the timeout there
  * buys nothing but a misleading "pre-join readiness" verdict on a page that has no pre-join.
  *
- * `requestedHost` is the host of the meeting link we were asked to open. A readiness timeout is
- * terminal when the page ended up on neither that host nor a Teams host — there is no pre-join to
- * be slow. Timing out ON one of those hosts stays advisory: a genuinely slow Teams pre-join is a
- * thing, and the later steps still get their chance at it.
+ * `requestedHost` is the host of the meeting link we were asked to open. A page that ended up on
+ * neither that host nor a Teams host is off the meeting (`TeamsJoinRedirectError`). A timeout ON
+ * one of those hosts is a stalled pre-join (`TeamsPreJoinTimeoutError`): the limit sits well past
+ * the slowest healthy pre-join measured in prod, and the steps after this one only fail slowly
+ * against an empty page, so the join stops here and the caller may open the link again.
  */
 async function waitForTeamsPreJoinReadiness(
   page: Page,
   timeoutMs: number,
   requestedHost: string | null,
-): Promise<boolean> {
+): Promise<void> {
   const start = Date.now();
   let mediaWarmupAttempted = false;
   let continueClickAttempts = 0;
@@ -130,7 +134,7 @@ async function waitForTeamsPreJoinReadiness(
 
     if (joinNowVisible || (cancelVisible && (nameInputVisible || cameraControlVisible || computerAudioVisible))) {
       log("✅ Teams pre-join controls are ready");
-      return true;
+      return;
     }
 
     const continueVisible = await page.locator(teamsContinueButtonSelectors[0]).first().isVisible().catch(() => false);
@@ -162,7 +166,69 @@ async function waitForTeamsPreJoinReadiness(
   const offMeeting = classifyNonMeetingUrl(finalUrl, requestedHost);
   if (offMeeting) throw offMeeting;
   log(`⚠️ Timed out waiting for Teams pre-join readiness after ${timeoutMs}ms (url=${finalUrl})`);
-  return false;
+  throw new TeamsPreJoinTimeoutError(finalUrl, timeoutMs);
+}
+
+/** What the pre-join camera step did; see settleTeamsPrejoinCamera. */
+export type TeamsPrejoinCamera = "turned-off" | "already-off" | "left-on" | "turned-on" | "stayed-off" | "no-camera";
+
+// The pre-join camera control is a switch: its checked state is the camera's. It carries no
+// aria-label, and its title holds a platform-specific shortcut, so neither is read.
+const TEAMS_CAMERA_SWITCH = teamsCameraSwitchSelectors.join(", ");
+const TEAMS_CAMERA_SWITCH_ON = teamsCameraSwitchSelectors.map((selector) => `${selector}:checked`).join(", ");
+
+/**
+ * The pre-join camera, before "Join now". Normally the bot turns it off to be unobtrusive. With
+ * the logo camera on (BOT_LOGO_CAMERA, installed by the bot's capture bridge) the camera is the
+ * bot's picture, so it has to end up on: it is left on, or turned on where Teams opened the screen
+ * with it off, and the log says which - a bot that joins with its camera off shows the default
+ * avatar and nothing else would report it. Never throws; the join goes on either way.
+ */
+export async function settleTeamsPrejoinCamera(
+  page: Pick<Page, "locator">,
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<TeamsPrejoinCamera> {
+  if (!keepsCameraOnForLogo("teams", env)) {
+    // The pre-join screen is rendered by now, so a toggle that is not on it is a camera that is
+    // off or absent - nothing to wait for.
+    try {
+      const cameraButton = page.locator(teamsCameraButtonSelectors[0]).first();
+      if (await cameraButton.isVisible().catch(() => false)) {
+        await cameraButton.click({ timeout: timeoutMs });
+        log("✅ Camera turned off");
+        return "turned-off";
+      }
+    } catch (error) {
+      log("ℹ️ Could not turn the camera off, continuing...");
+      return "already-off";
+    }
+    log("ℹ️ Camera already off or not present");
+    return "already-off";
+  }
+  const cameraSwitch = page.locator(TEAMS_CAMERA_SWITCH).first();
+  try {
+    // Attached, not visible: the switch is a styled input that can sit under its own indicator.
+    await cameraSwitch.waitFor({ state: "attached", timeout: timeoutMs });
+  } catch (error) {
+    log("⚠️ Logo camera is on but the pre-join screen shows no camera switch; joining without a picture");
+    return "no-camera";
+  }
+  try {
+    if (await cameraSwitch.isChecked()) {
+      log("✅ Camera left on: it shows the bot's logo");
+      return "left-on";
+    }
+    await cameraSwitch.click();
+    // Teams checks the switch only once the camera has started, which on a loaded host takes
+    // a few seconds.
+    await page.locator(TEAMS_CAMERA_SWITCH_ON).first().waitFor({ state: "attached", timeout: LOGO_CAMERA_START_TIMEOUT_MS });
+    log("✅ Camera turned on: it shows the bot's logo");
+    return "turned-on";
+  } catch (error) {
+    log("⚠️ Logo camera is on but the pre-join camera stayed off after a click; joining without a picture");
+    return "stayed-off";
+  }
 }
 
 export async function joinMicrosoftTeams(
@@ -190,26 +256,14 @@ export async function joinMicrosoftTeams(
   const requestedHost = meetingOriginHost(meetingUrl);
 
   log("Step 2: Waiting for Teams pre-join controls...");
-  await waitForTeamsPreJoinReadiness(page, 45000, requestedHost);
+  await waitForTeamsPreJoinReadiness(page, TEAMS_PREJOIN_READY_TIMEOUT_MS, requestedHost);
 
   // NOTE: Steps 3-5 configure the pre-join screen BEFORE clicking "Join now".
   // The pre-join screen shows camera toggle, name input, and audio settings.
   // We must configure all of these before clicking "Join now" in Step 6.
 
   log("Step 3: Camera handling...");
-  // Turn camera off to be unobtrusive. The pre-join screen is rendered by now, so a toggle that
-  // is not on it is a camera that is off or absent - nothing to wait for.
-  try {
-    const cameraButton = page.locator(teamsCameraButtonSelectors[0]).first();
-    if (await cameraButton.isVisible().catch(() => false)) {
-      await cameraButton.click({ timeout: 5000 });
-      log("✅ Camera turned off");
-    } else {
-      log("ℹ️ Camera already off or not present");
-    }
-  } catch (error) {
-    log("ℹ️ Could not turn the camera off, continuing...");
-  }
+  await settleTeamsPrejoinCamera(page, 5000);
 
   log("Step 4: Trying to set display name...");
   try {

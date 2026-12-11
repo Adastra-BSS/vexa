@@ -68,6 +68,11 @@ export interface RemoteAudioActivityTap extends RemoteAudioActivitySource {
   ready(): void;
   /** Record one REMOTE frame's RMS energy. Local bot speech never enters this seam. */
   observeRemoteEnergy(energy: number): void;
+  /** The transport reported a remote contributing source starting to speak. It is presence on its
+   *  own: on Teams' newer media stack the captured PCM can read digital silence for a whole call
+   *  while the RTP layer keeps naming the sources it mixed. The bot is muted and a server mix never
+   *  carries the receiver's own audio, so this cannot be the bot hearing itself. */
+  observeRemoteSource(): void;
   /** Capture stopped or failed; aloneness must fail closed until it is ready again. */
   unavailable(): void;
   /** Record the page's latest roster report. */
@@ -109,6 +114,11 @@ export function createRemoteAudioActivityTap(options: {
     observeRemoteEnergy(energy: number): void {
       // Digital silence (or a nonsense reading) is not presence; every other delivered frame is.
       if (!state.available || !Number.isFinite(energy) || energy <= 0 || energy < energyFloor) return;
+      state = { available: true, lastRemoteAudioAt: now() };
+      lastHeardAt = state.lastRemoteAudioAt;
+    },
+    observeRemoteSource(): void {
+      if (!state.available) return;
       state = { available: true, lastRemoteAudioAt: now() };
       lastHeardAt = state.lastRemoteAudioAt;
     },

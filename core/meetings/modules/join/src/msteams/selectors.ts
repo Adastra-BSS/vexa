@@ -187,6 +187,11 @@ export const teamsCameraButtonSelectors: string[] = [
   'button[aria-label*="Turn video on"]'
 ];
 
+// The pre-join camera control as the page builds it today: a switch input, not a labelled button.
+export const teamsCameraSwitchSelectors: string[] = [
+  '[data-tid="toggle-video"]'
+];
+
 export const teamsVideoOptionsButtonSelectors: string[] = [
   'button[aria-label*="Open video options"]',
   'button[aria-label*="open video options"]',
