@@ -139,6 +139,7 @@ function prejoin(
       waitFor: async () => {
         if (target(selector) === null) throw new Error(`Timeout waiting for ${selector}`);
       },
+      isVisible: async () => target(selector) !== null,
       isChecked: async () => target(selector) === 'switch' && state.cameraOn === true,
       getAttribute: async (name: string) => {
         if (name !== 'aria-label') return null;
