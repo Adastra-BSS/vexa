@@ -12,6 +12,7 @@ backing store is a PendingStore Protocol (in-memory by default; a Redis adapter 
 `runtime:callback:*` keys)."""
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 from typing import Callable, Optional, Protocol
@@ -90,11 +91,12 @@ class CallbackQueue:
         self.store = store or InMemoryPendingStore()
         # 0 ⇒ retry forever (until acked or TTL expiry, matching 0.11's durable stance).
         self.max_attempts = max_attempts
-        self._seq = 0
+        # Events are enqueued from the API threads and the pod watch thread at once; a counter read
+        # and written in two steps could hand two events one key. next() on a count is one step.
+        self._seq = itertools.count(1)
 
     def enqueue(self, url: str, event: dict, headers: Optional[dict] = None) -> str:
-        self._seq += 1
-        key = f"cb-{self._seq}"
+        key = f"cb-{next(self._seq)}"
         self.store.put(key, {"url": url, "headers": headers or {}, "event": event, "attempts": 0})
         # Best-effort immediate attempt; whatever doesn't ack stays queued for the sweep.
         self._attempt(key)

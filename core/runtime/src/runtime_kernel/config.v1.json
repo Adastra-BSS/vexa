@@ -50,6 +50,13 @@
    "targets": []
   },
   {
+   "key": "RUNTIME_POD_WATCH_SEC",
+   "class": "defaulted",
+   "default": "15",
+   "description": "pod watch interval (s): a running workload whose Pod finished, or is gone on two passes in a row, is reported stopped; 0 turns it off; k8s backend only",
+   "targets": []
+  },
+  {
    "key": "POD_NAMESPACE",
    "class": "defaulted",
    "default": "(unset — kubectl's current namespace)",

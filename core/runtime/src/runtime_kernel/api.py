@@ -60,6 +60,7 @@ def create_app(
     callback_queue: Optional[CallbackQueue] = None,
     health_checks: Optional[dict[str, HealthCheck]] = None,
     scheduler: Optional[Scheduler] = None,
+    pod_watch_status: Optional[Callable[[], dict]] = None,
 ) -> FastAPI:
     rt = runtime or Runtime()
     queue = callback_queue or CallbackQueue()
@@ -100,6 +101,14 @@ def create_app(
 
         body = {"status": "ok" if healthy else "degraded", "checks": results,
                 "capabilities": capability_health()}
+        # ADDITIVE, like the capability rows: when the pod watch last completed a pass and whether
+        # that is stale. Kept out of `checks`, so a watch slowed by an API server outage never turns
+        # /health red and has the runtime restarted - which would mend nothing.
+        if pod_watch_status is not None:
+            try:
+                body["pod_watch"] = pod_watch_status()
+            except Exception:  # noqa: BLE001 — a health row must never fail the probe
+                body["pod_watch"] = {"stale": True}
         return JSONResponse(body, status_code=200 if healthy else 503)
 
     @app.post("/workloads", status_code=201)

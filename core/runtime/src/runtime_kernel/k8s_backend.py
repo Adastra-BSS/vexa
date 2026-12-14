@@ -9,7 +9,7 @@ import os
 import subprocess
 from typing import Optional
 
-from .backend import WorkloadHandle
+from .backend import EXITED, GONE, PRESENT, UNKNOWN, WorkloadHandle
 from .mounts import k8s_volume_mounts
 from .profiles import Runnable
 
@@ -33,6 +33,16 @@ NODE_SELECTOR_ENV = "RUNTIME_K8S_NODE_SELECTOR"  # JSON object of node-label sel
 SHM_SIZE_ENV = "RUNTIME_K8S_SHM_SIZE"
 SHM_SIZE_DEFAULT = "2Gi"
 SHM_VOLUME_NAME = "dshm"
+
+# Every kubectl call is bounded: a hung API server must cost the caller one bounded wait, never a
+# thread. A call that runs out is a failed call, and a failed lookup is never evidence a Pod is gone.
+# Reads get 10 s. Calls that change the cluster get longer, because one cut short may still have
+# taken effect: a `kubectl run` stopped at 10 s can leave a Pod that joins the meeting beside the
+# retry the spawn's failure causes. A delete runs with --wait=false, so it waits for the API only.
+KUBECTL_READ_TIMEOUT_SEC = 10
+KUBECTL_RUN_TIMEOUT_SEC = 60
+KUBECTL_DELETE_TIMEOUT_SEC = 30
+_KUBECTL_TIMEOUTS = {"run": KUBECTL_RUN_TIMEOUT_SEC, "delete": KUBECTL_DELETE_TIMEOUT_SEC}
 
 
 def _scheduling_json(env: dict[str, str], key: str, expected: type) -> Optional[object]:
@@ -74,11 +84,26 @@ def _without_env_values(arg: str) -> str:
 
 
 def _kubectl(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(["kubectl", *args], capture_output=True, text=True)
+    timeout = _KUBECTL_TIMEOUTS.get(args[0] if args else "", KUBECTL_READ_TIMEOUT_SEC)
+    try:
+        r = subprocess.run(["kubectl", *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        r = subprocess.CompletedProcess(
+            ["kubectl", *args], returncode=-1, stdout="", stderr=f"timed out after {timeout}s",
+        )
     if check and r.returncode != 0:
         shown = " ".join(_without_env_values(arg) for arg in args)
         raise RuntimeError(f"kubectl {shown} failed: {r.stderr.strip()}")
     return r
+
+
+def _pod_not_found(r: subprocess.CompletedProcess, pod: str) -> bool:
+    """Whether a failed kubectl call failed because THIS Pod does not exist - the one failure that
+    says anything about it. kubectl prints NotFound for any 404, including one from a proxy in the
+    way or an API group not served ("the server could not find the requested resource"), so the
+    Pod's own name must be in the message too. Auth, RBAC, network and timeouts say nothing."""
+    stderr = r.stderr or ""
+    return r.returncode != 0 and "(NotFound)" in stderr and f'pods "{pod}" not found' in stderr
 
 
 def _stop_grace_sec() -> int:
@@ -212,7 +237,19 @@ class K8sBackend:
             args += ["--override-type=strategic", "--overrides", json.dumps(overrides)]
         if runnable.command:
             args += ["--command", "--", *runnable.command]
-        _kubectl(*args)
+        r = _kubectl(*args, check=False)
+        if r.returncode != 0:
+            # A run that failed may still have made the Pod (a timeout after the API accepted it),
+            # and a Pod left behind joins the meeting beside the retry this failure causes. Removed
+            # best-effort; a Pod that was already there under this name is not this start's to remove.
+            if "(AlreadyExists)" not in (r.stderr or ""):
+                try:
+                    _kubectl("delete", "pod", name, "--ignore-not-found", "--grace-period=0", "--force",
+                             "--wait=false", *self._ns_args(), check=False)
+                except Exception:  # noqa: BLE001 — the cleanup must never hide why the start failed
+                    pass
+            shown = " ".join(_without_env_values(arg) for arg in args)
+            raise RuntimeError(f"kubectl {shown} failed: {r.stderr.strip()}")
         return WorkloadHandle(id=workload_id, impl=name)
 
     def find(self, workload_id: str) -> Optional[WorkloadHandle]:
@@ -261,11 +298,45 @@ class K8sBackend:
         except Exception:  # noqa: BLE001 — discovery is a boot aid; it must never crash the boot
             return []
 
+    def presence(self, h: WorkloadHandle) -> str:
+        """Whether the workload's Pod is still on the cluster: PRESENT, EXITED, GONE or UNKNOWN.
+
+        EXITED is a Pod that finished (Succeeded or Failed): it stays on the cluster until its node
+        goes, and ``exit_code`` reads how it ended. GONE is NotFound, or a Pod that never started and
+        is being deleted - it will never run, and on a node that has lost the API server its deletion
+        may never finish. A Pod that started and is being deleted is PRESENT: it is still leaving the
+        meeting. Anything this look could not read - a timeout, an auth or RBAC refusal, an
+        unreachable API server, a body that is not JSON - is UNKNOWN, never GONE."""
+        r = _kubectl("get", "pod", h._impl, "-o", "json", *self._ns_args(), check=False)  # type: ignore[attr-defined]
+        if r.returncode != 0:
+            return GONE if _pod_not_found(r, h._impl) else UNKNOWN  # type: ignore[attr-defined]
+        try:
+            pod = json.loads(r.stdout)
+        except (json.JSONDecodeError, TypeError):
+            return UNKNOWN
+        if not isinstance(pod, dict):
+            return UNKNOWN
+        phase = (pod.get("status") or {}).get("phase")
+        if phase in ("Succeeded", "Failed"):
+            return EXITED
+        deleting = bool((pod.get("metadata") or {}).get("deletionTimestamp"))
+        if deleting and phase == "Pending":
+            return GONE
+        return PRESENT
+
     def exit_code(self, h: WorkloadHandle) -> Optional[int]:
         r = _kubectl("get", "pod", h._impl, "-o", "json", *self._ns_args(), check=False)  # type: ignore[attr-defined]
         if r.returncode != 0:
-            return 0                                     # gone (deleted/never-found) → no longer running
-        status = json.loads(r.stdout).get("status", {})
+            # Only NotFound means the Pod is gone. Any other failed lookup leaves it running as far
+            # as anyone can tell: read as an exit, it would complete a bot still in its meeting.
+            return 0 if _pod_not_found(r, h._impl) else None  # type: ignore[attr-defined]
+        try:
+            pod = json.loads(r.stdout)
+        except (json.JSONDecodeError, TypeError):
+            return None
+        status = pod.get("status") if isinstance(pod, dict) else None
+        if not isinstance(status, dict):
+            return None
         phase = status.get("phase")
         if phase in ("Pending", "Running"):
             return None                                  # still scheduling / running

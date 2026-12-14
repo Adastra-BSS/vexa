@@ -11,11 +11,12 @@ Quotas (O-RT-2): create() rejects the N+1th active workload for an owner via the
 count_for_owner."""
 from __future__ import annotations
 
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
-from .backend import Backend, WorkloadHandle
+from .backend import EXITED, GONE, UNKNOWN, Backend, WorkloadHandle
 from .clock import Clock, SystemClock
 from .models import RuntimeEvent, RuntimeState, StopReason, WorkloadSpec, WorkloadStatus
 from .process_backend import ProcessBackend
@@ -52,6 +53,11 @@ class StartFailed(Exception):
         super().__init__(reason)
 
 
+# How many looks in a row must find a workload's Pod gone before the pod watch stops it. One look can
+# race a Pod being replaced or a list that has not caught up; two, a watch interval apart, cannot.
+GONE_LOOKS_TO_REAP = 2
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -80,6 +86,13 @@ class Runtime:
         self.owner_quota = owner_quota
         # Live, non-serializable backend handles. Empty on a fresh process (post-restart).
         self._handles: dict[str, WorkloadHandle] = {}
+        # Serializes the record transitions get(), stop(), list() and reap_missing() make: the API
+        # threads and the pod watch thread each read a record, ask the substrate, then write. Held
+        # only around the re-read and the write, never across a backend call, so a slow kubectl
+        # never stalls the API. Events are emitted after it is released.
+        self._lock = threading.RLock()
+        # Consecutive GONE answers per running workload, for reap_missing.
+        self._gone_looks: dict[str, int] = {}
 
     def _emit(self, workload_id: str, state: RuntimeState, **kw) -> RuntimeEvent:
         ev = RuntimeEvent(workloadId=workload_id, state=state, at=_now(), **kw)
@@ -233,24 +246,105 @@ class Runtime:
         if status.state == RuntimeState.running and handle is not None:
             code = self.backend.exit_code(handle)
             if code is not None:
-                status.state = RuntimeState.stopped
-                status.exitCode = code
-                status.stoppedAt = _now()
-                status.stopReason = StopReason.completed if code == 0 else StopReason.failed
-                self._persist(record.spec, status)
-                self._emit(workload_id, RuntimeState.stopped, exitCode=code, stopReason=status.stopReason)
+                self._mark_exited(workload_id, code)
+                return self._record(workload_id).status
         return status
+
+    def _mark_exited(self, workload_id: str, code: int) -> bool:
+        """Record a workload that left the substrate on its own, and say so - unless something else
+        moved it off ``running`` while its Pod was being looked at: a stop or destroy in flight owns
+        its own ending, and a read or the pod watch that got there first has already said it.
+        Returns whether this call made the transition."""
+        with self._lock:
+            record = self._record(workload_id)
+            status = record.status
+            if status.state != RuntimeState.running:
+                return False
+            status.state = RuntimeState.stopped
+            status.exitCode = code
+            status.stoppedAt = _now()
+            status.stopReason = StopReason.completed if code == 0 else StopReason.failed
+            self._persist(record.spec, status)
+            self._gone_looks.pop(workload_id, None)
+        self._emit(workload_id, RuntimeState.stopped, exitCode=code, stopReason=status.stopReason)
+        return True
 
     def list(self) -> list[WorkloadStatus]:
         return [self.get(r.spec.workloadId) for r in self.store.list()]
 
+    def reap_missing(self) -> dict:
+        """The pod watch: stop every running workload whose Pod has finished or left the substrate.
+
+        ``get()`` reflects an exit only for a workload someone reads; this finds the ones nobody is
+        reading - a bot that crashed before it could report itself, or a Pod deleted by a node
+        failure, an eviction, an operator or a watchdog. It asks the backend's ``presence`` for each
+        running workload. EXITED is recorded and emitted at once with the workload's own exit code,
+        as ``get()`` records it: a finished phase never changes back. GONE is recorded only after
+        ``GONE_LOOKS_TO_REAP`` GONE answers in a row, as ``get()`` records a Pod it cannot find:
+        stopped, exit 0, completed. UNKNOWN (a look that failed, an exit code that could not be read,
+        or no handle to look with) and PRESENT start the GONE count again, so an API server or RBAC
+        outage never stops anything. Each workload is handled on its own: one that cannot be judged
+        or written is counted in ``errors`` and the rest go on. Backends without ``presence`` are
+        skipped.
+
+        Returns ``{"seen", "reaped", "unknown", "errors", "reaped_ids"}`` for the watch's log."""
+        reaped_ids: list[str] = []
+        stats: dict = {"seen": 0, "reaped": 0, "unknown": 0, "errors": 0, "reaped_ids": reaped_ids}
+        presence = getattr(self.backend, "presence", None)
+        if presence is None:
+            return stats
+        running = [r.spec.workloadId for r in self.store.list() if r.status.state == RuntimeState.running]
+        for stale in set(self._gone_looks) - set(running):
+            self._gone_looks.pop(stale, None)
+        for workload_id in running:
+            stats["seen"] += 1
+            try:
+                if self._reap_one(workload_id, presence, stats):
+                    stats["reaped"] += 1
+                    reaped_ids.append(workload_id)
+            except Exception:  # noqa: BLE001 — one workload must not cost the others their look
+                stats["errors"] += 1
+        return stats
+
+    def _reap_one(self, workload_id: str, presence, stats: dict) -> bool:
+        """One look at one running workload; True when it was reaped by this look."""
+        handle = self._handle_for(workload_id)
+        try:
+            answer = presence(handle) if handle is not None else UNKNOWN
+        except Exception:  # noqa: BLE001 — a look that failed is no answer, never a reap
+            answer = UNKNOWN
+        if answer == EXITED:
+            self._gone_looks.pop(workload_id, None)
+            try:
+                code = self.backend.exit_code(handle)
+            except Exception:  # noqa: BLE001 — an exit code that cannot be read is no answer
+                code = None
+            if code is None:
+                stats["unknown"] += 1
+                return False
+            return self._mark_exited(workload_id, code)
+        if answer == UNKNOWN:
+            stats["unknown"] += 1
+        if answer != GONE:
+            self._gone_looks.pop(workload_id, None)
+            return False
+        looks = self._gone_looks.get(workload_id, 0) + 1
+        self._gone_looks[workload_id] = looks
+        if looks < GONE_LOOKS_TO_REAP:
+            return False
+        return self._mark_exited(workload_id, 0)
+
     def stop(self, workload_id: str, reason: StopReason = StopReason.stopped) -> WorkloadStatus:
-        record = self._record(workload_id)
-        status = record.status
-        if status.state in (RuntimeState.stopped, RuntimeState.destroyed):
-            return status
-        status.state = RuntimeState.stopping
-        self._persist(record.spec, status)
+        # Off `running` before the Pod is deleted, so the pod watch never takes the deletion this
+        # stop is about to make for a workload that vanished on its own.
+        with self._lock:
+            record = self._record(workload_id)
+            status = record.status
+            if status.state in (RuntimeState.stopped, RuntimeState.destroyed):
+                return status
+            status.state = RuntimeState.stopping
+            self._persist(record.spec, status)
+            self._gone_looks.pop(workload_id, None)
         self._emit(workload_id, RuntimeState.stopping)
         h = self._handle_for(workload_id)                           # re-derives post-restart handles
         if h is not None:
@@ -263,22 +357,34 @@ class Runtime:
             code = self.backend.exit_code(h)
         else:
             code = None                                             # no live handle (post-restart stop)
-        status.state = RuntimeState.stopped
-        status.exitCode = code
-        status.stoppedAt = _now()
-        status.stopReason = reason
-        self._persist(record.spec, status)
+        with self._lock:
+            status.state = RuntimeState.stopped
+            status.exitCode = code
+            status.stoppedAt = _now()
+            status.stopReason = reason
+            self._persist(record.spec, status)
         self._emit(workload_id, RuntimeState.stopped, exitCode=code, stopReason=reason)
         return status
 
     def destroy(self, workload_id: str) -> WorkloadStatus:
-        record = self._record(workload_id)
+        # Off `running` before the Pod is removed, as in stop(): the pod watch must never report the
+        # removal this destroy makes as a workload that vanished on its own.
+        with self._lock:
+            record = self._record(workload_id)
+            status = record.status
+            before = status.state
+            status.state = RuntimeState.destroyed
+            self._persist(record.spec, status)
+            self._gone_looks.pop(workload_id, None)
         h = self._handle_for(workload_id)                           # re-derives post-restart handles
         if h is not None:
-            self.backend.cleanup(h)   # raises on an unconfirmed reclaim — destroyed is never a lie
-        status = record.status
-        status.state = RuntimeState.destroyed
-        self._persist(record.spec, status)
+            try:
+                self.backend.cleanup(h)   # raises on an unconfirmed reclaim — destroyed is never a lie
+            except Exception:
+                with self._lock:
+                    status.state = before
+                    self._persist(record.spec, status)
+                raise
         self._emit(workload_id, RuntimeState.destroyed)
         return status
 
