@@ -409,6 +409,35 @@ def test_a_workload_without_a_handle_is_no_answer():
     assert backend.asked == []
 
 
+def test_a_pod_that_went_while_the_runtime_was_down_is_still_reaped():
+    """After a restart ``find`` hands out a handle only for a Pod that exists, so a Pod deleted while
+    the runtime was down - the start watchdog's delete during a rollout - has none. The watch asks
+    about it by the name it must have had, and the GONE rule applies as for any other Pod."""
+    backend = FakeBackend({"w1": [GONE, GONE]})
+    rt, events = running(backend, "w1")
+    rt._handles.clear()  # noqa: SLF001 - a restarted runtime
+    backend.find = lambda workload_id: None  # type: ignore[attr-defined]
+    backend.expected_handle = lambda workload_id: WorkloadHandle(id=workload_id, impl=f"pod-{workload_id}")  # type: ignore[attr-defined]
+
+    rt.reap_missing()
+    stats = rt.reap_missing()
+
+    assert backend.asked == ["w1", "w1"]
+    assert [(e.workloadId, e.state, e.exitCode) for e in events] == [("w1", RuntimeState.stopped, 0)]
+    assert stats["reaped_ids"] == ["w1"]
+    assert rt._handles == {}  # noqa: SLF001 - never cached: stop() and destroy() keep their own lookup
+
+
+def test_the_expected_handle_names_the_pod_the_runtime_would_have_made(monkeypatch):
+    fake_run(monkeypatch, returncode=1, stderr=NOT_FOUND)
+    backend = K8sBackend()
+
+    handle = backend.expected_handle("mtg-1-abc")
+
+    assert (handle.id, handle._impl) == ("mtg-1-abc", "vexa-mtg-1-abc")  # noqa: SLF001
+    assert backend.presence(handle) == GONE
+
+
 def test_one_workload_that_cannot_be_reaped_does_not_stop_the_others():
     backend = FakeBackend({"w1": [GONE], "w2": [GONE]})
     rt, events = running(backend, "w1", "w2")

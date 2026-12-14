@@ -252,6 +252,11 @@ class K8sBackend:
             raise RuntimeError(f"kubectl {shown} failed: {r.stderr.strip()}")
         return WorkloadHandle(id=workload_id, impl=name)
 
+    def expected_handle(self, workload_id: str) -> WorkloadHandle:
+        """The handle a workload's Pod has by name, without asking the cluster. ``find`` hands out
+        only a Pod that exists; the pod watch needs to ask about one that may be gone."""
+        return WorkloadHandle(id=workload_id, impl=self._pname(workload_id))
+
     def find(self, workload_id: str) -> Optional[WorkloadHandle]:
         """Re-derive a handle for a workload whose in-process handle was lost (restart): the Pod
         name is deterministic (``prefix + workload_id``); an existing Pod (any phase) is found."""

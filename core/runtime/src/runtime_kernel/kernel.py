@@ -310,6 +310,12 @@ class Runtime:
         """One look at one running workload; True when it was reaped by this look."""
         handle = self._handle_for(workload_id)
         try:
+            if handle is None:
+                # A restarted runtime re-derives a handle only for a Pod that still exists, so a Pod
+                # that went while the runtime was down is asked about by the name it must have had.
+                # Not cached: stop() and destroy() keep their own lookup.
+                expected = getattr(self.backend, "expected_handle", None)
+                handle = expected(workload_id) if expected is not None else None
             answer = presence(handle) if handle is not None else UNKNOWN
         except Exception:  # noqa: BLE001 — a look that failed is no answer, never a reap
             answer = UNKNOWN
