@@ -47,6 +47,7 @@ import type { SpeakerTimeline } from './speaker-timeline.js';
 import { createTtsPlayback } from './tts-playback.js';
 import { wantsVideoCapture } from './video-recording.js';
 import { loadLogoCameraInitScript } from './logo-camera.js';
+import { videoSendStatsInitScript } from './video-send-stats.js';
 
 /** Float32 PCM → base64 of its little-endian bytes — the EXACT codec wire payload, so a stored
  *  captured-signal.v1 frame round-trips through @vexa/capture-codec (encode→decode→same PCM). */
@@ -623,7 +624,12 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
   // The logo camera (BOT_LOGO_CAMERA) must exist before the meeting page first queries devices.
   // Only where the join flow keeps the camera on for it; every other platform gets no camera.
   const logoCamera = loadLogoCameraInitScript(inv.platform);
-  if (logoCamera) await context.addInitScript(logoCamera);
+  if (logoCamera) {
+    await context.addInitScript(logoCamera);
+    // The logo is the only video a bot sends, so its send statistics are reported wherever it is
+    // on. Installed before the page builds its first connection, which is the one it must see.
+    await context.addInitScript(videoSendStatsInitScript());
+  }
   // Inject the page-side capture bundle on every navigation (defines window.VexaBrowserUtils).
   await context.addInitScript({ path: BROWSER_UTILS_PATH }).catch(() => {
     // The bundle may be loaded by other means in some images; capture wiring degrades to the
