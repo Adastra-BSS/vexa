@@ -9,7 +9,7 @@ import os
 import subprocess
 from typing import Optional
 
-from .backend import EXITED, GONE, PRESENT, UNKNOWN, WorkloadHandle
+from .backend import EXITED, GONE, PRESENT, WorkloadHandle
 from .mounts import k8s_volume_mounts
 from .profiles import Runnable
 
@@ -104,6 +104,22 @@ def _pod_not_found(r: subprocess.CompletedProcess, pod: str) -> bool:
     Pod's own name must be in the message too. Auth, RBAC, network and timeouts say nothing."""
     stderr = r.stderr or ""
     return r.returncode != 0 and "(NotFound)" in stderr and f'pods "{pod}" not found' in stderr
+
+
+def _finished_exit_code(status: dict) -> Optional[int]:
+    """How a finished Pod ended: 0 for Succeeded; for Failed its container's own exit code, or 1 when
+    none was recorded. None for a Pod that has not finished (scheduling, running, or a phase the
+    kubelet could not report)."""
+    phase = status.get("phase")
+    if phase == "Succeeded":
+        return 0
+    if phase != "Failed":
+        return None
+    for cs in status.get("containerStatuses") or []:
+        term = (cs.get("state") or {}).get("terminated")
+        if term and "exitCode" in term:
+            return int(term["exitCode"])
+    return 1
 
 
 def _stop_grace_sec() -> int:
@@ -252,11 +268,6 @@ class K8sBackend:
             raise RuntimeError(f"kubectl {shown} failed: {r.stderr.strip()}")
         return WorkloadHandle(id=workload_id, impl=name)
 
-    def expected_handle(self, workload_id: str) -> WorkloadHandle:
-        """The handle a workload's Pod has by name, without asking the cluster. ``find`` hands out
-        only a Pod that exists; the pod watch needs to ask about one that may be gone."""
-        return WorkloadHandle(id=workload_id, impl=self._pname(workload_id))
-
     def find(self, workload_id: str) -> Optional[WorkloadHandle]:
         """Re-derive a handle for a workload whose in-process handle was lost (restart): the Pod
         name is deterministic (``prefix + workload_id``); an existing Pod (any phase) is found."""
@@ -303,31 +314,44 @@ class K8sBackend:
         except Exception:  # noqa: BLE001 — discovery is a boot aid; it must never crash the boot
             return []
 
-    def presence(self, h: WorkloadHandle) -> str:
-        """Whether the workload's Pod is still on the cluster: PRESENT, EXITED, GONE or UNKNOWN.
+    def presences(self) -> Optional[dict[str, tuple[str, Optional[int]]]]:
+        """One look at every workload Pod this backend spawned, in a single labelled list: the
+        answer and exit code for each workload id that has a Pod.
 
-        EXITED is a Pod that finished (Succeeded or Failed): it stays on the cluster until its node
-        goes, and ``exit_code`` reads how it ended. GONE is NotFound, or a Pod that never started and
-        is being deleted - it will never run, and on a node that has lost the API server its deletion
-        may never finish. A Pod that started and is being deleted is PRESENT: it is still leaving the
-        meeting. Anything this look could not read - a timeout, an auth or RBAC refusal, an
-        unreachable API server, a body that is not JSON - is UNKNOWN, never GONE."""
-        r = _kubectl("get", "pod", h._impl, "-o", "json", *self._ns_args(), check=False)  # type: ignore[attr-defined]
+        EXITED is a Pod that finished (Succeeded or Failed), with its own exit code: it stays on the
+        cluster until its node goes. GONE is a Pod that never started and is being deleted - it will
+        never run, and on a node that has lost the API server its deletion may never finish. A Pod
+        that started and is being deleted is PRESENT: it is still leaving the meeting. A workload with
+        no Pod in the list is absent from the answer. None when the list could not be read - a
+        timeout, an auth or RBAC refusal, an unreachable API server, a body that is not JSON - so a
+        failed look never reads as every Pod being gone."""
+        r = _kubectl("get", "pods", "-l", f"{MANAGED_LABEL}=true", "-o", "json", *self._ns_args(), check=False)
         if r.returncode != 0:
-            return GONE if _pod_not_found(r, h._impl) else UNKNOWN  # type: ignore[attr-defined]
+            return None
         try:
-            pod = json.loads(r.stdout)
+            body = json.loads(r.stdout)
         except (json.JSONDecodeError, TypeError):
-            return UNKNOWN
-        if not isinstance(pod, dict):
-            return UNKNOWN
-        phase = (pod.get("status") or {}).get("phase")
-        if phase in ("Succeeded", "Failed"):
-            return EXITED
-        deleting = bool((pod.get("metadata") or {}).get("deletionTimestamp"))
-        if deleting and phase == "Pending":
-            return GONE
-        return PRESENT
+            return None
+        items = body.get("items") if isinstance(body, dict) else None
+        if not isinstance(items, list):
+            return None
+        looks: dict[str, tuple[str, Optional[int]]] = {}
+        for pod in items:
+            if not isinstance(pod, dict):
+                continue
+            meta = pod.get("metadata") or {}
+            workload_id = (meta.get("labels") or {}).get(WORKLOAD_ID_LABEL)
+            if not workload_id:
+                continue
+            status = pod.get("status") or {}
+            code = _finished_exit_code(status)
+            if code is not None:
+                looks[workload_id] = (EXITED, code)
+            elif meta.get("deletionTimestamp") and status.get("phase") == "Pending":
+                looks[workload_id] = (GONE, None)
+            else:
+                looks[workload_id] = (PRESENT, None)
+        return looks
 
     def exit_code(self, h: WorkloadHandle) -> Optional[int]:
         r = _kubectl("get", "pod", h._impl, "-o", "json", *self._ns_args(), check=False)  # type: ignore[attr-defined]
@@ -342,18 +366,7 @@ class K8sBackend:
         status = pod.get("status") if isinstance(pod, dict) else None
         if not isinstance(status, dict):
             return None
-        phase = status.get("phase")
-        if phase in ("Pending", "Running"):
-            return None                                  # still scheduling / running
-        if phase == "Succeeded":
-            return 0
-        if phase == "Failed":
-            for cs in status.get("containerStatuses", []):
-                term = cs.get("state", {}).get("terminated")
-                if term and "exitCode" in term:
-                    return int(term["exitCode"])
-            return 1
-        return None
+        return _finished_exit_code(status)
 
     def terminate(self, h: WorkloadHandle) -> None:      # graceful: SIGTERM + grace, then SIGKILL
         _kubectl("delete", "pod", h._impl, f"--grace-period={_stop_grace_sec()}", "--wait=false",

@@ -2,7 +2,7 @@
 
 Three seams, all offline:
 
-* ``K8sBackend.presence`` / ``exit_code`` over a faked ``subprocess.run`` - what one kubectl answer
+* ``K8sBackend.presences`` / ``exit_code`` over a faked ``subprocess.run`` - what one kubectl answer
   means, and above all that a lookup that FAILED is never read as a Pod that is gone;
 * ``Runtime.reap_missing`` over a fake backend - a finished Pod stops its workload at once with its
   own exit code, two GONE answers in a row stop it with exactly the event a vanished Pod already
@@ -21,8 +21,8 @@ import pytest
 from runtime_kernel import Runtime, RuntimeState, WorkloadSpec
 from runtime_kernel import __main__ as entry
 from runtime_kernel import k8s_backend
-from runtime_kernel.backend import WorkloadHandle
-from runtime_kernel.k8s_backend import EXITED, GONE, PRESENT, UNKNOWN, K8sBackend
+from runtime_kernel.backend import EXITED, GONE, PRESENT, UNKNOWN, WorkloadHandle
+from runtime_kernel.k8s_backend import MANAGED_LABEL, WORKLOAD_ID_LABEL, K8sBackend
 from runtime_kernel.models import StopReason
 from runtime_kernel.profiles import Runnable
 
@@ -47,20 +47,35 @@ def fake_run(monkeypatch, *, returncode: int = 0, stdout: str = "", stderr: str 
     return calls
 
 
-def pod(phase: str, *, deleting: bool = False) -> str:
-    metadata: dict = {"name": "vexa-mtg-1-abc"}
+def pod_object(phase: str, *, workload_id: Optional[str] = "mtg-1-abc", deleting: bool = False,
+               exit_code: Optional[int] = None) -> dict:
+    labels = {MANAGED_LABEL: "true"}
+    if workload_id is not None:
+        labels[WORKLOAD_ID_LABEL] = workload_id
+    metadata: dict = {"name": f"vexa-{workload_id}", "labels": labels}
     if deleting:
         metadata["deletionTimestamp"] = "2026-12-12T10:00:00Z"
-    return json.dumps({"metadata": metadata, "status": {"phase": phase}})
+    status: dict = {"phase": phase}
+    if exit_code is not None:
+        status["containerStatuses"] = [{"state": {"terminated": {"exitCode": exit_code}}}]
+    return {"metadata": metadata, "status": status}
+
+
+def pod(phase: str, **kwargs) -> str:
+    return json.dumps(pod_object(phase, **kwargs))
+
+
+def pod_list(*pods: dict) -> str:
+    return json.dumps({"kind": "PodList", "items": list(pods)})
 
 
 # ── kubectl ──────────────────────────────────────────────────────────────────
 
 
 def test_every_kubectl_read_is_bounded_in_time(monkeypatch):
-    calls = fake_run(monkeypatch, stdout=pod("Running"))
+    calls = fake_run(monkeypatch, stdout=pod_list(pod_object("Running")))
 
-    K8sBackend().presence(HANDLE)
+    K8sBackend().presences()
 
     assert calls[0]["timeout"] == k8s_backend.KUBECTL_READ_TIMEOUT_SEC == 10
 
@@ -127,55 +142,78 @@ def test_a_start_refused_because_the_pod_exists_leaves_that_pod_alone(monkeypatc
     assert [argv[1] for argv in calls] == ["run"]
 
 
-# ── presence ─────────────────────────────────────────────────────────────────
+# ── presences ────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
-    ("answer", "expected"),
+    ("pod", "expected"),
     [
-        ({"stdout": pod("Running")}, PRESENT),
-        ({"stdout": pod("Pending")}, PRESENT),
+        (pod_object("Running"), (PRESENT, None)),
+        (pod_object("Pending"), (PRESENT, None)),
         # A started bot being deleted is still leaving the meeting; its own exit path reports it.
-        ({"stdout": pod("Running", deleting=True)}, PRESENT),
+        (pod_object("Running", deleting=True), (PRESENT, None)),
         # A finished Pod stays on the cluster until its node goes; its exit code says how it ended.
-        ({"stdout": pod("Succeeded")}, EXITED),
-        ({"stdout": pod("Failed")}, EXITED),
-        ({"stdout": pod("Failed", deleting=True)}, EXITED),
+        (pod_object("Succeeded"), (EXITED, 0)),
+        (pod_object("Failed", exit_code=137), (EXITED, 137)),
+        (pod_object("Failed"), (EXITED, 1)),
+        (pod_object("Failed", deleting=True, exit_code=2), (EXITED, 2)),
         # Never started and being removed: it will never run, and on a dead node may never go away.
-        ({"stdout": pod("Pending", deleting=True)}, GONE),
-        ({"returncode": 1, "stderr": NOT_FOUND}, GONE),
-        ({"returncode": 1, "stderr": GENERIC_404}, UNKNOWN),
-        ({"returncode": 1, "stderr": "error: You must be logged in to the server (Unauthorized)"}, UNKNOWN),
-        ({"returncode": 1, "stderr": 'pods "vexa-mtg-1-abc" is forbidden: User cannot get resource "pods"'}, UNKNOWN),
-        ({"returncode": 1, "stderr": "Unable to connect to the server: dial tcp: i/o timeout"}, UNKNOWN),
-        ({"stdout": "<html>502 Bad Gateway</html>"}, UNKNOWN),
+        (pod_object("Pending", deleting=True), (GONE, None)),
+        (pod_object("Unknown"), (PRESENT, None)),
     ],
-    ids=[
-        "running",
-        "pending",
-        "running-deleting",
-        "succeeded",
-        "failed",
-        "failed-deleting",
-        "pending-deleting",
-        "not-found",
-        "generic-404",
-        "unauthorized",
-        "forbidden",
-        "unreachable",
-        "not-json",
-    ],
+    ids=["running", "pending", "running-deleting", "succeeded", "failed-with-code", "failed-no-code",
+         "failed-deleting", "pending-deleting", "phase-unknown"],
 )
-def test_presence(monkeypatch, answer, expected):
+def test_each_listed_pod_answers_for_its_workload(monkeypatch, pod, expected):
+    fake_run(monkeypatch, stdout=pod_list(pod))
+
+    assert K8sBackend().presences() == {"mtg-1-abc": expected}
+
+
+def test_one_list_per_pass_answers_for_every_bot(monkeypatch):
+    """However many bots run, a pass costs the API server one labelled list."""
+    calls = fake_run(monkeypatch, stdout=pod_list(
+        pod_object("Running", workload_id="w1"),
+        pod_object("Failed", workload_id="w2", exit_code=3),
+        pod_object("Running", workload_id=None),
+    ))
+
+    looks = K8sBackend().presences()
+
+    assert looks == {"w1": (PRESENT, None), "w2": (EXITED, 3)}
+    (call,) = calls
+    assert call["argv"][1:6] == ["get", "pods", "-l", f"{MANAGED_LABEL}=true", "-o"]
+
+
+def test_a_workload_with_no_pod_is_absent_from_the_answer(monkeypatch):
+    fake_run(monkeypatch, stdout=pod_list())
+
+    assert K8sBackend().presences() == {}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"returncode": 1, "stderr": GENERIC_404},
+        {"returncode": 1, "stderr": "error: You must be logged in to the server (Unauthorized)"},
+        {"returncode": 1, "stderr": 'pods is forbidden: User cannot list resource "pods"'},
+        {"returncode": 1, "stderr": "Unable to connect to the server: dial tcp: i/o timeout"},
+        {"stdout": "<html>502 Bad Gateway</html>"},
+        {"stdout": json.dumps({"items": None})},
+        {"stdout": "null"},
+    ],
+    ids=["generic-404", "unauthorized", "forbidden", "unreachable", "not-json", "no-items", "null"],
+)
+def test_a_list_that_cannot_be_read_is_no_answer_not_every_pod_gone(monkeypatch, answer):
     fake_run(monkeypatch, **answer)
 
-    assert K8sBackend().presence(HANDLE) == expected
+    assert K8sBackend().presences() is None
 
 
-def test_a_kubectl_that_timed_out_is_unknown_not_gone(monkeypatch):
+def test_a_list_that_timed_out_is_no_answer(monkeypatch):
     fake_run(monkeypatch, raises=subprocess.TimeoutExpired(cmd="kubectl", timeout=10))
 
-    assert K8sBackend().presence(HANDLE) == UNKNOWN
+    assert K8sBackend().presences() is None
 
 
 # ── exit_code ────────────────────────────────────────────────────────────────
@@ -221,7 +259,8 @@ def test_an_unreadable_pod_is_not_an_exit(monkeypatch, stdout):
 
 
 class FakeBackend:
-    """A backend whose Pods answer ``presence`` from a script, one answer per call."""
+    """A backend whose Pods answer ``presences`` from a script, one answer per workload per pass.
+    A scripted GONE leaves the workload out of the answer, as a Pod missing from the list does."""
 
     name = "k8s"
 
@@ -229,18 +268,29 @@ class FakeBackend:
                  codes: Optional[dict[str, Optional[int]]] = None) -> None:
         self.answers = answers or {}
         self.codes = codes or {}
-        self.asked: list[str] = []
+        self.started: list[str] = []
+        self.passes = 0
 
     def start(self, workload_id, runnable, env, resources=None):
+        if workload_id not in self.started:
+            self.started.append(workload_id)
         return WorkloadHandle(id=workload_id, impl=f"pod-{workload_id}")
 
     def exit_code(self, h):
         return self.codes.get(h.id)
 
-    def presence(self, h):
-        self.asked.append(h.id)
-        queue = self.answers.get(h.id) or [PRESENT]
+    def next_answer(self, workload_id: str) -> str:
+        queue = self.answers.get(workload_id) or [PRESENT]
         return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    def presences(self):
+        self.passes += 1
+        looks = {}
+        for workload_id in self.started:
+            answer = self.next_answer(workload_id)
+            if answer != GONE:
+                looks[workload_id] = (answer, self.codes.get(workload_id) if answer == EXITED else None)
+        return looks
 
     def terminate(self, h):
         pass
@@ -341,18 +391,29 @@ def test_unknown_never_stops_anything():
     assert stats == {"seen": 1, "reaped": 0, "unknown": 1, "errors": 0, "reaped_ids": []}
 
 
-def test_only_running_workloads_are_asked_about():
+def test_only_running_workloads_are_judged():
     backend = FakeBackend({"w1": [GONE], "w2": [GONE]})
     rt, events = running(backend, "w1", "w2")
     rt.stop("w2")
     events.clear()
-    backend.asked.clear()
 
     rt.reap_missing()
-    rt.reap_missing()
+    stats = rt.reap_missing()
 
-    assert set(backend.asked) == {"w1"}
+    assert stats["seen"] == 1
     assert [(e.workloadId, e.state) for e in events] == [("w1", RuntimeState.stopped)]
+
+
+def test_every_running_workload_is_judged_from_one_look_per_pass():
+    backend = FakeBackend({"w1": [GONE], "w2": [PRESENT], "w3": [EXITED]}, codes={"w3": 1})
+    rt, events = running(backend, "w1", "w2", "w3")
+
+    first = rt.reap_missing()
+    rt.reap_missing()
+
+    assert backend.passes == 2
+    assert first["seen"] == 3
+    assert sorted((e.workloadId, e.exitCode) for e in events) == [("w1", 0), ("w3", 1)]
 
 
 def test_a_workload_stopped_between_the_lookup_and_the_reap_is_left_to_its_stop():
@@ -361,14 +422,14 @@ def test_a_workload_stopped_between_the_lookup_and_the_reap_is_left_to_its_stop(
     backend = FakeBackend({"w1": [GONE]})
     rt, events = running(backend, "w1")
     rt.reap_missing()
-    real_presence = backend.presence
+    real_presences = backend.presences
 
-    def presence_racing_a_stop(h):
-        answer = real_presence(h)
+    def presences_racing_a_stop():
+        looks = real_presences()
         rt.stop("w1")
-        return answer
+        return looks
 
-    backend.presence = presence_racing_a_stop
+    backend.presences = presences_racing_a_stop
     events.clear()
 
     rt.reap_missing()
@@ -382,10 +443,10 @@ def test_a_workload_stopped_between_the_lookup_and_the_reap_is_left_to_its_stop(
 def test_a_look_that_raises_is_no_answer():
     backend = FakeBackend()
 
-    def presence(h):
+    def presences():
         raise RuntimeError("kubectl not on PATH")
 
-    backend.presence = presence
+    backend.presences = presences
     rt, events = running(backend, "w1")
 
     stats = [rt.reap_missing() for _ in range(3)][-1]
@@ -395,47 +456,32 @@ def test_a_look_that_raises_is_no_answer():
     assert (stats["unknown"], stats["reaped"]) == (1, 0)
 
 
-def test_a_workload_without_a_handle_is_no_answer():
-    backend = FakeBackend({"w1": [GONE]})
-    rt, events = running(backend, "w1")
-    rt._handles.clear()  # noqa: SLF001 - a restarted runtime that could not re-derive the handle
-    backend.find = lambda workload_id: None  # type: ignore[attr-defined]
+def test_a_look_that_could_not_be_read_is_no_answer_for_any_workload():
+    backend = FakeBackend()
+    backend.presences = lambda: None
+    rt, events = running(backend, "w1", "w2")
 
     stats = [rt.reap_missing() for _ in range(3)][-1]
 
-    assert rt.store.get("w1").status.state is RuntimeState.running
+    assert [rt.store.get(w).status.state for w in ("w1", "w2")] == [RuntimeState.running] * 2
     assert events == []
-    assert stats["unknown"] == 1
-    assert backend.asked == []
+    assert (stats["unknown"], stats["reaped"]) == (2, 0)
 
 
 def test_a_pod_that_went_while_the_runtime_was_down_is_still_reaped():
     """After a restart ``find`` hands out a handle only for a Pod that exists, so a Pod deleted while
-    the runtime was down - the start watchdog's delete during a rollout - has none. The watch asks
-    about it by the name it must have had, and the GONE rule applies as for any other Pod."""
+    the runtime was down - the start watchdog's delete during a rollout - has none. The watch needs
+    no handle: the workload is missing from the list, and the GONE rule applies as for any other."""
     backend = FakeBackend({"w1": [GONE, GONE]})
     rt, events = running(backend, "w1")
     rt._handles.clear()  # noqa: SLF001 - a restarted runtime
     backend.find = lambda workload_id: None  # type: ignore[attr-defined]
-    backend.expected_handle = lambda workload_id: WorkloadHandle(id=workload_id, impl=f"pod-{workload_id}")  # type: ignore[attr-defined]
 
     rt.reap_missing()
     stats = rt.reap_missing()
 
-    assert backend.asked == ["w1", "w1"]
     assert [(e.workloadId, e.state, e.exitCode) for e in events] == [("w1", RuntimeState.stopped, 0)]
     assert stats["reaped_ids"] == ["w1"]
-    assert rt._handles == {}  # noqa: SLF001 - never cached: stop() and destroy() keep their own lookup
-
-
-def test_the_expected_handle_names_the_pod_the_runtime_would_have_made(monkeypatch):
-    fake_run(monkeypatch, returncode=1, stderr=NOT_FOUND)
-    backend = K8sBackend()
-
-    handle = backend.expected_handle("mtg-1-abc")
-
-    assert (handle.id, handle._impl) == ("mtg-1-abc", "vexa-mtg-1-abc")  # noqa: SLF001
-    assert backend.presence(handle) == GONE
 
 
 def test_one_workload_that_cannot_be_reaped_does_not_stop_the_others():
@@ -512,8 +558,8 @@ def test_a_destroy_during_a_stop_is_not_undone_by_the_stop():
 
 
 class GatedBackend(FakeBackend):
-    """A backend whose second presence look holds until the test lets it go, so another thread can
-    act on the same workload in between - deterministically."""
+    """A backend whose second look holds until the test lets it go, so another thread can act on the
+    same workload in between - deterministically."""
 
     def __init__(self) -> None:
         super().__init__({"w1": [GONE]})
@@ -522,12 +568,12 @@ class GatedBackend(FakeBackend):
         self.looks = 0
         self.gone_for_get = False
 
-    def presence(self, h):
+    def presences(self):
         self.looks += 1
         if self.looks == 2:
             self.looked.set()
             self.proceed.wait(timeout=5)
-        return GONE
+        return {}
 
     def exit_code(self, h):
         return 0 if self.gone_for_get else None
@@ -550,9 +596,9 @@ def test_a_read_and_the_watch_finding_the_same_gone_pod_report_it_once():
     assert [(e.state, e.exitCode) for e in events] == [(RuntimeState.stopped, 0)]
 
 
-def test_a_backend_without_presence_is_never_reaped():
+def test_a_backend_without_presences_is_never_reaped():
     class Plain(FakeBackend):
-        presence = None  # type: ignore[assignment]
+        presences = None  # type: ignore[assignment]
 
     rt, events = running(Plain(), "w1")
 
@@ -585,7 +631,7 @@ def test_interval_zero_starts_no_watch(monkeypatch):
 
 def test_a_backend_that_cannot_see_its_pods_starts_no_watch(monkeypatch):
     class Plain(FakeBackend):
-        presence = None  # type: ignore[assignment]
+        presences = None  # type: ignore[assignment]
 
     monkeypatch.setenv("RUNTIME_POD_WATCH_SEC", "15")
     rt, _ = running(Plain())
@@ -651,10 +697,10 @@ def test_the_watch_runs_in_its_own_thread(monkeypatch):
 
     assert thread is not None and thread.daemon and thread.is_alive()
     for _ in range(100):
-        if backend.asked:
+        if backend.passes:
             break
         threading.Event().wait(0.02)
-    assert backend.asked == ["w1"]
+    assert backend.passes >= 1
 
 
 class BrokenLog:

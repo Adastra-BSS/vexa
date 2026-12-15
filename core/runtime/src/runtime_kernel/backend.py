@@ -8,7 +8,7 @@ from .models import Resources
 from .profiles import Runnable
 
 
-# What a backend's optional ``presence(handle)`` answers about a started workload: still running on
+# What a backend's optional ``presences()`` answers about each started workload: still running on
 # the substrate, finished there, gone from it, or not knowable right now. EXITED and GONE are evidence
 # the kernel's pod watch (Runtime.reap_missing) acts on - EXITED with the workload's own exit code -
 # and UNKNOWN is no answer at all.

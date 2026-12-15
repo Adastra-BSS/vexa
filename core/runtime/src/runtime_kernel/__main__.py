@@ -200,9 +200,9 @@ def _pod_watch_loop(runtime, interval: float, *, sleep=time.sleep, monotonic=tim
 def _start_pod_watch(runtime, state: PodWatchState | None = None) -> threading.Thread | None:
     """Start the pod watch in a daemon thread, the same shape as the scheduler ticker. Nothing
     starts when RUNTIME_POD_WATCH_SEC is 0, or when the backend cannot see its workloads
-    (only the k8s backend has ``presence``)."""
+    (only the k8s backend has ``presences``)."""
     interval = _pod_watch_interval()
-    if interval <= 0 or getattr(runtime.backend, "presence", None) is None:
+    if interval <= 0 or getattr(runtime.backend, "presences", None) is None:
         return None
     thread = threading.Thread(
         target=_pod_watch_loop, args=(runtime, interval), kwargs={"state": state},
@@ -302,7 +302,7 @@ def build_production_app():
     except Exception as e:  # noqa: BLE001 — adoption is a boot aid; it must never block the boot
         logger.warning("workload re-adoption failed: %s", e)
     interval = _pod_watch_interval()
-    watching = interval > 0 and getattr(backend, "presence", None) is not None
+    watching = interval > 0 and getattr(backend, "presences", None) is not None
     watch_state = PodWatchState(interval) if watching else None
     app = create_app(runtime, scheduler=scheduler,
                      pod_watch_status=watch_state.status if watch_state else None)

@@ -277,54 +277,46 @@ class Runtime:
 
         ``get()`` reflects an exit only for a workload someone reads; this finds the ones nobody is
         reading - a bot that crashed before it could report itself, or a Pod deleted by a node
-        failure, an eviction, an operator or a watchdog. It asks the backend's ``presence`` for each
-        running workload. EXITED is recorded and emitted at once with the workload's own exit code,
-        as ``get()`` records it: a finished phase never changes back. GONE is recorded only after
+        failure, an eviction, an operator or a watchdog. One look per pass, through the backend's
+        ``presences``, covers every running workload. The running set is read before the look, so
+        every Pod it asks about was made before the look was taken. A workload with no Pod in the
+        look is GONE. EXITED is recorded and emitted at once with the workload's own exit code, as
+        ``get()`` records it: a finished phase never changes back. GONE is recorded only after
         ``GONE_LOOKS_TO_REAP`` GONE answers in a row, as ``get()`` records a Pod it cannot find:
-        stopped, exit 0, completed. UNKNOWN (a look that failed, an exit code that could not be read,
-        or no handle to look with) and PRESENT start the GONE count again, so an API server or RBAC
-        outage never stops anything. Each workload is handled on its own: one that cannot be judged
-        or written is counted in ``errors`` and the rest go on. Backends without ``presence`` are
+        stopped, exit 0, completed. UNKNOWN (a look that could not be read, so every workload's, or
+        an exit code that could not be read) and PRESENT start the GONE count again, so an API server
+        or RBAC outage never stops anything. Each workload is handled on its own: one that cannot be
+        written is counted in ``errors`` and the rest go on. Backends without ``presences`` are
         skipped.
 
         Returns ``{"seen", "reaped", "unknown", "errors", "reaped_ids"}`` for the watch's log."""
         reaped_ids: list[str] = []
         stats: dict = {"seen": 0, "reaped": 0, "unknown": 0, "errors": 0, "reaped_ids": reaped_ids}
-        presence = getattr(self.backend, "presence", None)
-        if presence is None:
+        presences = getattr(self.backend, "presences", None)
+        if presences is None:
             return stats
         running = [r.spec.workloadId for r in self.store.list() if r.status.state == RuntimeState.running]
         for stale in set(self._gone_looks) - set(running):
             self._gone_looks.pop(stale, None)
+        try:
+            looks = presences()
+        except Exception:  # noqa: BLE001 — a look that failed is no answer, never a reap
+            looks = None
         for workload_id in running:
             stats["seen"] += 1
+            answer, code = (UNKNOWN, None) if looks is None else looks.get(workload_id, (GONE, None))
             try:
-                if self._reap_one(workload_id, presence, stats):
+                if self._reap_one(workload_id, answer, code, stats):
                     stats["reaped"] += 1
                     reaped_ids.append(workload_id)
             except Exception:  # noqa: BLE001 — one workload must not cost the others their look
                 stats["errors"] += 1
         return stats
 
-    def _reap_one(self, workload_id: str, presence, stats: dict) -> bool:
-        """One look at one running workload; True when it was reaped by this look."""
-        handle = self._handle_for(workload_id)
-        try:
-            if handle is None:
-                # A restarted runtime re-derives a handle only for a Pod that still exists, so a Pod
-                # that went while the runtime was down is asked about by the name it must have had.
-                # Not cached: stop() and destroy() keep their own lookup.
-                expected = getattr(self.backend, "expected_handle", None)
-                handle = expected(workload_id) if expected is not None else None
-            answer = presence(handle) if handle is not None else UNKNOWN
-        except Exception:  # noqa: BLE001 — a look that failed is no answer, never a reap
-            answer = UNKNOWN
+    def _reap_one(self, workload_id: str, answer: str, code: Optional[int], stats: dict) -> bool:
+        """Act on one running workload's answer from this pass's look; True when it was reaped."""
         if answer == EXITED:
             self._gone_looks.pop(workload_id, None)
-            try:
-                code = self.backend.exit_code(handle)
-            except Exception:  # noqa: BLE001 — an exit code that cannot be read is no answer
-                code = None
             if code is None:
                 stats["unknown"] += 1
                 return False
