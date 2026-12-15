@@ -493,6 +493,24 @@ def test_a_destroy_takes_the_workload_off_running_before_its_pod_goes():
     assert [e.state for e in events] == [RuntimeState.destroyed]
 
 
+def test_a_destroy_during_a_stop_is_not_undone_by_the_stop():
+    """stop() deletes the Pod outside the lock. A destroy() landing then owns the ending, and the
+    stop's closing write must not turn the destroyed workload back into a stopped one."""
+    backend = FakeBackend(codes={"w1": 0})
+    rt, events = running(backend, "w1")
+
+    def terminate(h):
+        rt.destroy("w1")
+
+    backend.terminate = terminate
+
+    status = rt.stop("w1")
+
+    assert status.state is RuntimeState.destroyed
+    assert rt.store.get("w1").status.state is RuntimeState.destroyed
+    assert [e.state for e in events] == [RuntimeState.stopping, RuntimeState.destroyed]
+
+
 class GatedBackend(FakeBackend):
     """A backend whose second presence look holds until the test lets it go, so another thread can
     act on the same workload in between - deterministically."""

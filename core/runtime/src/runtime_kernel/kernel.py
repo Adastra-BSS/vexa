@@ -364,6 +364,12 @@ class Runtime:
         else:
             code = None                                             # no live handle (post-restart stop)
         with self._lock:
+            # A destroy() that landed while the Pod was being stopped owns the ending: writing
+            # `stopped` here would bring a destroyed workload back.
+            record = self._record(workload_id)
+            status = record.status
+            if status.state != RuntimeState.stopping:
+                return status
             status.state = RuntimeState.stopped
             status.exitCode = code
             status.stoppedAt = _now()
