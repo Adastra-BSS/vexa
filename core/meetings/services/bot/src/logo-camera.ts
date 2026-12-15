@@ -103,7 +103,12 @@ export function logoCameraInitScript(png: Buffer, fps: number = LOGO_CAMERA_FPS)
         canvas.width = image.width;
         canvas.height = image.height;
         const g = canvas.getContext('2d');
-        const draw = () => g.drawImage(image, 0, 0);
+        // The count is read by the video send statistics, to tell a page that stopped redrawing
+        // from a stream that stalled further on.
+        const draw = () => {
+          g.drawImage(image, 0, 0);
+          md.__vexaLogoCameraDraws = (md.__vexaLogoCameraDraws || 0) + 1;
+        };
         draw();
         setInterval(draw, Math.round(1000 / FPS));
         return canvas;
