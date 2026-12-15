@@ -92,6 +92,128 @@ def _start_ticker(scheduler) -> None:
     threading.Thread(target=_loop, name="scheduler-tick", daemon=True).start()
 
 
+POD_WATCH_DEFAULT_SEC = 15.0
+# The shortest interval a positive RUNTIME_POD_WATCH_SEC is raised to. Each look is a kubectl read
+# bounded at KUBECTL_READ_TIMEOUT_SEC (10 s); passes closer together than one look's bound would
+# only queue behind an API server that is already slow, and two GONE looks a whole bound apart are
+# what tell a Pod that is gone from one answer caught mid-change.
+POD_WATCH_MIN_SEC = 10.0
+# How often the pod watch says it is alive and what it saw.
+POD_WATCH_HEARTBEAT_SEC = 300.0
+# /health calls the watch stale once its last pass is this many intervals old.
+POD_WATCH_STALE_INTERVALS = 4
+
+
+def _pod_watch_interval() -> float:
+    """Seconds between pod watch passes (RUNTIME_POD_WATCH_SEC, default 15). 0 or less turns it off;
+    a positive value below POD_WATCH_MIN_SEC is raised to it; an unreadable value keeps the default
+    rather than silently turning the watch off."""
+    try:
+        interval = float(os.getenv("RUNTIME_POD_WATCH_SEC", str(POD_WATCH_DEFAULT_SEC)))
+    except ValueError:
+        return POD_WATCH_DEFAULT_SEC
+    if interval <= 0:
+        return 0.0
+    return max(POD_WATCH_MIN_SEC, interval)
+
+
+def _log_event(*args, **kwargs) -> None:
+    """``obs.log_event`` that cannot raise: a log line that cannot be written must never end the
+    watch it reports on."""
+    from .obs import log_event
+
+    try:
+        log_event(*args, **kwargs)
+    except Exception:  # noqa: BLE001 — the watch outlives its own logging
+        pass
+
+
+class PodWatchState:
+    """When the pod watch last completed a pass, for /health: a watch whose thread died, or whose
+    passes hang, shows as stale there instead of failing silently."""
+
+    def __init__(self, interval: float, *, monotonic=time.monotonic, wall=time.time) -> None:
+        self.interval = interval
+        self._monotonic = monotonic
+        self._wall = wall
+        self.passes = 0
+        self._last_mono = monotonic()
+        self._last_wall: float | None = None
+
+    def mark_pass(self) -> None:
+        self.passes += 1
+        self._last_mono = self._monotonic()
+        self._last_wall = self._wall()
+
+    def status(self) -> dict:
+        age = self._monotonic() - self._last_mono
+        last = None
+        if self._last_wall is not None:
+            last = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self._last_wall))
+        return {
+            "interval_s": self.interval,
+            "passes": self.passes,
+            "last_pass_at": last,
+            "age_s": round(age, 1),
+            "stale": age > POD_WATCH_STALE_INTERVALS * self.interval,
+        }
+
+
+def _pod_watch_loop(runtime, interval: float, *, sleep=time.sleep, monotonic=time.monotonic,
+                    passes: int | None = None, state: PodWatchState | None = None) -> None:
+    """Run ``runtime.reap_missing()`` every ``interval`` seconds, ``passes`` times (forever when None).
+
+    A pass that raises is logged and the next one runs: the watch is the only thing that notices a
+    Pod deleted from under the runtime, so it must outlive any one bad answer, and any log line it
+    cannot write. Each reaped workload is logged by id, and every ``POD_WATCH_HEARTBEAT_SEC`` a
+    heartbeat says what the watch did since the last one - unknowns included, the looks an API or
+    RBAC fault left unanswered. All as ``logevent.v1`` lines: the runtime configures no logging
+    handler, so plain logger lines below WARNING never reach the pod log."""
+    totals = {"passes": 0, "seen": 0, "reaped": 0, "unknown": 0, "errors": 0, "failed": 0}
+    last_heartbeat = monotonic()
+    done = 0
+    while passes is None or done < passes:
+        try:
+            stats = runtime.reap_missing()
+            for key in ("seen", "reaped", "unknown", "errors"):
+                totals[key] += stats.get(key, 0)
+            for workload_id in stats.get("reaped_ids", ()):
+                _log_event("workload_reaped", audience="system", span="workloads.pod_watch",
+                           fields={"workload_id": workload_id})
+        except Exception as e:  # noqa: BLE001 — one bad pass must not end the watch
+            totals["failed"] += 1
+            _log_event("pod_watch_pass_failed", audience="system", level="warning",
+                       span="workloads.pod_watch", fields={"error": str(e)})
+        totals["passes"] += 1
+        done += 1
+        if state is not None:
+            state.mark_pass()
+        now = monotonic()
+        if now - last_heartbeat >= POD_WATCH_HEARTBEAT_SEC:
+            _log_event("pod_watch_heartbeat", audience="system", span="workloads.pod_watch",
+                       fields={**totals, "interval_s": interval})
+            totals = dict.fromkeys(totals, 0)
+            last_heartbeat = now
+        sleep(interval)
+
+
+def _start_pod_watch(runtime, state: PodWatchState | None = None) -> threading.Thread | None:
+    """Start the pod watch in a daemon thread, the same shape as the scheduler ticker. Nothing
+    starts when RUNTIME_POD_WATCH_SEC is 0, or when the backend cannot see its workloads
+    (only the k8s backend has ``presences``)."""
+    interval = _pod_watch_interval()
+    if interval <= 0 or getattr(runtime.backend, "presences", None) is None:
+        return None
+    thread = threading.Thread(
+        target=_pod_watch_loop, args=(runtime, interval), kwargs={"state": state},
+        name="pod-watch", daemon=True,
+    )
+    thread.start()
+    _log_event("pod_watch_started", audience="system", span="workloads.pod_watch",
+               fields={"interval_s": interval, "backend": runtime.backend.name})
+    return thread
+
+
 def _build_backend():
     """Select the spawn backend from ``RUNTIME_BACKEND`` (default ``docker``). compose/desktop run
     ``docker`` (host socket API); a k8s deployment runs ``k8s`` (spawns Pods via kubectl under the
@@ -179,7 +301,16 @@ def build_production_app():
             )
     except Exception as e:  # noqa: BLE001 — adoption is a boot aid; it must never block the boot
         logger.warning("workload re-adoption failed: %s", e)
-    return create_app(runtime, scheduler=scheduler)
+    interval = _pod_watch_interval()
+    watching = interval > 0 and getattr(backend, "presences", None) is not None
+    watch_state = PodWatchState(interval) if watching else None
+    app = create_app(runtime, scheduler=scheduler,
+                     pod_watch_status=watch_state.status if watch_state else None)
+    # After adoption, so the first pass sees the workloads a previous runtime left running, and after
+    # create_app, so a reap in the first pass reaches the callback sink create_app attaches.
+    if watch_state is not None:
+        _start_pod_watch(runtime, watch_state)
+    return app
 
 
 def main() -> None:
