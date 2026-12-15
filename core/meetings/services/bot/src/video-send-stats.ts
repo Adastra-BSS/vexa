@@ -11,6 +11,9 @@
  *   - draws grow, source_frames or encoded do not: the capture or the encoder stalled;
  *   - sent and bytes grow as usual: the stream left the bot and the fault is past it.
  *
+ * A stall has come both right after a connection was built and in the middle of a long call, and
+ * lasts a few minutes, so a connection is looked at at the same pace for its whole life.
+ *
  * It only observes. Each line is one JSON object after VIDEO_SEND_STATS_PREFIX, printed through
  * the page console, which capture-bridge forwards to stdout.
  */
@@ -21,27 +24,20 @@ export const VIDEO_SEND_STATS_PREFIX = '[vexabrowser] video-send ';
 export interface VideoSendStatsOptions {
   /** Time between looks at the connections. */
   intervalMs?: number;
-  /** How many looks at a new connection are all reported. A stall has shown up in a
-   *  connection's first minutes, so those are kept whole. */
-  quickReports?: number;
-  /** After that, one look in this many is reported, so a long call does not flood stdout. */
-  slowEvery?: number;
-  /** The most lines one page prints. */
+  /** The most lines one page prints: a bound on what a page that misbehaves can put on stdout. */
   maxReports?: number;
 }
 
 /**
- * The init script. With the defaults a connection is reported every 10 seconds for its first
- * 5 minutes and once a minute after that.
+ * The init script. With the defaults a connection is reported every 10 seconds, which is one
+ * line each time on a platform that sends on one slot, and the cap is reached after 14 hours.
  */
 export function videoSendStatsInitScript(options: VideoSendStatsOptions = {}): string {
-  const { intervalMs = 10_000, quickReports = 30, slowEvery = 6, maxReports = 1000 } = options;
+  const { intervalMs = 10_000, maxReports = 5000 } = options;
   return `(() => {
   if (window.__vexaVideoSendStats || typeof window.RTCPeerConnection !== 'function') return;
   window.__vexaVideoSendStats = true;
   const PREFIX = ${JSON.stringify(VIDEO_SEND_STATS_PREFIX)};
-  const QUICK_REPORTS = ${Number(quickReports)};
-  const SLOW_EVERY = ${Math.max(1, Number(slowEvery))};
   let left = ${Number(maxReports)};
   const say = (report) => {
     if (left-- > 0) { try { console.log(PREFIX + JSON.stringify(report)); } catch (e) {} }
@@ -52,7 +48,7 @@ export function videoSendStatsInitScript(options: VideoSendStatsOptions = {}): s
   let built = 0;
   window.RTCPeerConnection = new Proxy(window.RTCPeerConnection, { construct: (target, args, newTarget) => {
     const pc = Reflect.construct(target, args, newTarget);
-    connections.push({ pc, id: ++built, born: Date.now(), looks: 0, sentVideo: false });
+    connections.push({ pc, id: ++built, born: Date.now(), sentVideo: false });
     return pc;
   } });
   const whole = (value) => (typeof value === 'number' ? Math.round(value) : undefined);
@@ -78,16 +74,18 @@ export function videoSendStatsInitScript(options: VideoSendStatsOptions = {}): s
     // A connection that sends no video has nothing to say here, however long it lives.
     if (!outbound.length) return;
     entry.sentVideo = true;
-    entry.looks++;
-    if (entry.looks > QUICK_REPORTS && (entry.looks - QUICK_REPORTS) % SLOW_EVERY !== 0) return;
     const md = navigator.mediaDevices;
-    // One line per encoding: a platform that asks for simulcast gets a line for each layer.
-    for (const rtp of outbound) {
+    // A meeting page holds more video slots than it uses: Teams keeps nine and sends on one. Only
+    // the slots that have sent anything are worth a line each, which keeps the layers of a
+    // simulcast apart. While none has, one line still says the connection is there and silent.
+    const sending = outbound.filter((rtp) => rtp.framesSent > 0);
+    for (const rtp of sending.length ? sending : outbound.slice(0, 1)) {
       say({
         pc: entry.id,
         age_s: age,
         conn: pc.connectionState,
         ice: pc.iceConnectionState,
+        slots: outbound.length,
         draws: md ? md.__vexaLogoCameraDraws : undefined,
         source_frames: source ? source.frames : undefined,
         source_fps: source ? whole(source.framesPerSecond) : undefined,

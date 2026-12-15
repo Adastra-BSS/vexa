@@ -3,10 +3,10 @@
  *
  * Two peer connections in one page stand in for the bot and the meeting: one sends the logo
  * camera, the other receives it. The reporter must describe the sending connection in numbers
- * that tell a stalled source from a stalled encoder from a healthy stream, say nothing about a
- * connection that sends no video, and slow down once a connection is no longer new. Where
- * headless Chromium cannot launch the browser part SKIPS LOUDLY with exit 0, as
- * logo-camera.test.ts does.
+ * that tell a stalled source from a stalled encoder from a healthy stream, in one line per look
+ * however many video slots the connection holds, say nothing about a connection that sends no
+ * video, and keep reporting at the same pace for as long as the connection lives. Where headless
+ * Chromium cannot launch the browser part SKIPS LOUDLY with exit 0, as logo-camera.test.ts does.
  * Run: npx tsx src/video-send-stats.test.ts
  */
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -76,6 +76,9 @@ async function sendingCases(): Promise<void> {
       const sender = new RTCPeerConnection();
       const receiver = new RTCPeerConnection();
       sender.addTrack(stream.getVideoTracks()[0], stream);
+      // A meeting page holds more video slots than it uses: Teams keeps nine and sends on one.
+      sender.addTransceiver('video', { direction: 'sendonly' });
+      sender.addTransceiver('video', { direction: 'sendonly' });
       // Each side's candidates travel inside its description, so none can arrive before the
       // description it belongs to.
       await sender.setLocalDescription(await sender.createOffer());
@@ -94,6 +97,9 @@ async function sendingCases(): Promise<void> {
     const last = sending[sending.length - 1] ?? {};
     check('the sending connection is reported', sending.length >= 2, `got ${reports.length} report(s)`);
     check('only the sending connection is reported', new Set(reports.map((r) => r.pc)).size === 1, `got ${JSON.stringify(reports.map((r) => r.pc))}`);
+    // Three seconds of looks 300 ms apart: ten or so lines, where a line per slot would give thirty.
+    check('a look is one line, however many slots the connection holds', sending.length <= 14, `got ${sending.length} lines`);
+    check('it says how many slots there are', last.slots === 3, `got ${last.slots}`);
     check('it counts the frames the logo camera drew', Number(last.draws) >= 5, `got ${last.draws}`);
     check('it counts the frames the source delivered', Number(last.source_frames) >= 5, `got ${last.source_frames}`);
     check('those counts grow from one report to the next', Number(last.draws) > Number(first.draws), `got ${first.draws} then ${last.draws}`);
@@ -157,9 +163,9 @@ async function silentCases(): Promise<void> {
 
 async function cadenceCases(): Promise<void> {
   console.log('how often');
-  // Two quick reports, then one in every four ticks: twelve ticks give about five reports, where
-  // a reporter that never slowed would give twelve.
-  const opened = await reportingPage(videoSendStatsInitScript({ intervalMs: 250, quickReports: 2, slowEvery: 4 }));
+  // A stall can come at any minute of a call, so an old connection is looked at as often as a
+  // new one: three seconds of looks 250 ms apart are about twelve lines.
+  const opened = await reportingPage(videoSendStatsInitScript({ intervalMs: 250 }));
   if (!opened) return;
   const { page, reports, close } = opened;
   try {
@@ -168,18 +174,16 @@ async function cadenceCases(): Promise<void> {
       const sender = new RTCPeerConnection();
       const receiver = new RTCPeerConnection();
       sender.addTrack(stream.getVideoTracks()[0], stream);
-      // Each side's candidates travel inside its description, so none can arrive before the
-      // description it belongs to.
+      // A slot has statistics only once both sides have agreed on it.
       await sender.setLocalDescription(await sender.createOffer());
-      await new Promise<void>((r) => (sender.iceGatheringState === 'complete' ? r() : (sender.onicegatheringstatechange = () => sender.iceGatheringState === 'complete' && r())));
       await receiver.setRemoteDescription(sender.localDescription!);
       await receiver.setLocalDescription(await receiver.createAnswer());
-      await new Promise<void>((r) => (receiver.iceGatheringState === 'complete' ? r() : (receiver.onicegatheringstatechange = () => receiver.iceGatheringState === 'complete' && r())));
       await sender.setRemoteDescription(receiver.localDescription!);
       await new Promise((r) => setTimeout(r, 3000));
     });
-    check('a new connection is reported at once', reports.length >= 3, `got ${reports.length}`);
-    check('an older one is reported less often', reports.length <= 7, `got ${reports.length}`);
+    check('every look is reported, for as long as the connection lives', reports.length >= 9, `got ${reports.length}`);
+    const ages = reports.map((r) => Number(r.age_s));
+    check('the reports keep coming to the end', ages[ages.length - 1] >= 2, `got ages ${JSON.stringify(ages)}`);
   } finally {
     await close();
   }
