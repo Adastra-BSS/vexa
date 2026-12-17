@@ -3,6 +3,7 @@ import { log, randomDelay, callJoiningCallback } from "../_host";
 import { BotConfig } from "../_host";
 import {
   googleNameInputSelectors,
+  googleContinueAsGuestSelectors,
   googleJoinButtonSelectors,
   googleMicrophoneButtonSelectors,
   googleCameraButtonSelectors,
@@ -15,6 +16,7 @@ import { HumanizedInteractor, MOCAP_LIBRARY } from "./humanized";
 import { AdmissionError } from "../shared/admission";
 import { resolveBotUiLocale } from "../browser-args";
 import { LOGO_CAMERA_START_TIMEOUT_MS, keepsCameraOnForLogo } from "../shared/logo-camera";
+import { describeLobbyPage, waitingPageLogDue } from "./waiting-page";
 
 /** Thrown when authenticated mode detects a signed-out browser profile. Extends AdmissionError so
  *  the JoinDriver's single `instanceof` catch maps the typed `auth_session_missing` outcome to a
@@ -184,6 +186,21 @@ async function observedPageContext(page: Page): Promise<string> {
   }
 }
 
+/** The page's visible text; a page that cannot be read counts as empty. */
+async function visiblePageText(page: Page): Promise<string> {
+  try { return await page.locator("body").innerText(); } catch { return ""; }
+}
+
+/**
+ * Write the lobby page's visible text to the log when a line is due (see waiting-page.ts). Returns
+ * when the last line was written, for the next call.
+ */
+async function logLobbyPage(page: Page, label: string, elapsedMs: number, lastLoggedMs: number | null): Promise<number | null> {
+  if (!waitingPageLogDue(elapsedMs, lastLoggedMs)) return lastLoggedMs;
+  log(describeLobbyPage(label, page.url(), await visiblePageText(page), elapsedMs));
+  return elapsedMs;
+}
+
 /**
  * Screenshot + compose the LOUD failure message for a total selector miss
  * (no-fallbacks.md — a missing control fails with a logged reason + screenshot,
@@ -202,6 +219,8 @@ export async function describeSelectorMiss(
   const shot = `/app/storage/screenshots/bot-checkpoint-${label.replace(/[^a-z0-9]+/gi, "-")}-not-found.png`;
   try { await page.screenshot({ path: shot, fullPage: true }); } catch { /* best-effort */ }
   log(`📸 Screenshot: ${label} not found by any of ${selectors.length} selectors (tried: ${selectors.join(" | ")})`);
+  // The screenshot stays in the pod; the log line is what survives it.
+  log(describeLobbyPage(label, page.url(), await visiblePageText(page), timeoutMs));
   const context = await observedPageContext(page);
   const seen = candidateLabels === null
     ? ""
@@ -210,24 +229,89 @@ export async function describeSelectorMiss(
 }
 
 /**
+ * The page stopped being the meeting while the bot waited for a lobby element: Google refused the
+ * load ("You can't join this video call") or sent the page elsewhere. Thrown the moment it shows,
+ * so the link can be opened again without first waiting out the element's whole budget.
+ */
+export class MeetTurnedAwayError extends Error {
+  constructor(label: string, url: string) {
+    super(`Google turned the bot away from the meeting while it waited for ${label} (url=${url})`);
+    this.name = "MeetTurnedAwayError";
+  }
+}
+
+/** Asked on every poll of a lobby wait: has the page left the meeting? */
+export type TurnedAwayCheck = () => Promise<boolean>;
+
+/**
+ * Throw MeetTurnedAwayError when the check says the page left the meeting. A check that itself
+ * fails (a page mid-navigation) counts as "still on the meeting": it may only end a wait early,
+ * never fail one that would have found its element.
+ */
+async function stopIfTurnedAway(page: Page, label: string, turnedAway?: TurnedAwayCheck): Promise<void> {
+  if (!turnedAway) return;
+  let away = false;
+  try { away = await turnedAway(); } catch { /* unreadable page: keep waiting */ }
+  if (away) throw new MeetTurnedAwayError(label, page.url());
+}
+
+/**
+ * A lobby step that stands between the bot and the element it waits for: a button the page shows
+ * first, which has to be clicked before the element appears.
+ */
+export interface LobbyStepInTheWay {
+  selectors: string[];
+  label: string;
+  click: (handle: ElementHandle<Element>) => Promise<void>;
+}
+
+/** The page swaps the button for the next screen a moment after the click; until then it is left alone. */
+export const GUEST_GATE_RECLICK_MS = 5000;
+
+/**
+ * Click the step in the way when it shows, at most once per GUEST_GATE_RECLICK_MS. Returns when it
+ * was last clicked. A click that fails is logged and the wait goes on: the element may still appear.
+ */
+async function clearStepInTheWay(page: Page, step: LobbyStepInTheWay | undefined, lastClickedAt: number | null): Promise<number | null> {
+  if (!step) return lastClickedAt;
+  if (lastClickedAt !== null && Date.now() - lastClickedAt < GUEST_GATE_RECLICK_MS) return lastClickedAt;
+  const hit = await firstVisibleSelector(page, step.selectors);
+  if (!hit) return lastClickedAt;
+  log(`Lobby shows '${step.label}' first (via selector: ${hit.selector}); clicking it.`);
+  try { await step.click(hit.handle); } catch (e) { log(`Clicking '${step.label}' failed (${e}); still waiting.`); }
+  return Date.now();
+}
+
+/**
  * Wait for the FIRST of an ordered selector list to become visible
  * (locale-agnostic selectors first, English text fallbacks last). Returns the
  * matched handle and the selector that won. On total failure: screenshot + LOUD
- * throw carrying the observed locale/URL.
+ * throw carrying the observed locale/URL. With `turnedAway`, the wait ends with
+ * MeetTurnedAwayError as soon as the page has left the meeting; it is asked before
+ * the selectors, since the page the bot was sent to has fields and buttons of its own.
+ * With `inTheWay`, a button the lobby shows before the element is clicked whenever the
+ * element itself is not there yet.
  */
 export async function waitForAnySelector(
   page: Page,
   selectors: string[],
   timeoutMs: number,
-  label: string
+  label: string,
+  turnedAway?: TurnedAwayCheck,
+  inTheWay?: LobbyStepInTheWay
 ): Promise<{ handle: ElementHandle<Element>; selector: string }> {
   const started = Date.now();
+  let pageLoggedMs: number | null = null;
+  let stepClickedAt: number | null = null;
   do {
+    await stopIfTurnedAway(page, label, turnedAway);
     const hit = await firstVisibleSelector(page, selectors);
     if (hit) {
       log(`Located ${label} via selector: ${hit.selector}`);
       return hit;
     }
+    stepClickedAt = await clearStepInTheWay(page, inTheWay, stepClickedAt);
+    pageLoggedMs = await logLobbyPage(page, label, Date.now() - started, pageLoggedMs);
     await page.waitForTimeout(SELECTOR_POLL_MS);
   } while (Date.now() - started < timeoutMs);
 
@@ -257,7 +341,8 @@ export async function waitForLobbyCta(
   page: Page,
   selectors: string[],
   timeoutMs: number,
-  label: string
+  label: string,
+  turnedAway?: TurnedAwayCheck
 ): Promise<{ handle: ElementHandle<Element>; selector: string }> {
   const started = Date.now();
   const graceMs = Math.min(CTA_SCAN_GRACE_MS, Math.floor(timeoutMs / 3));
@@ -265,12 +350,15 @@ export async function waitForLobbyCta(
   // null until the scan has actually run: "(none)" must mean "the lobby showed
   // no text-labelled button", never "the scan never got to look".
   let lastLabels: string[] | null = null;
+  let pageLoggedMs: number | null = null;
   do {
+    await stopIfTurnedAway(page, label, turnedAway);
     const hit = await firstVisibleSelector(page, selectors);
     if (hit) {
       log(`Located ${label} via selector: ${hit.selector}`);
       return hit;
     }
+    pageLoggedMs = await logLobbyPage(page, label, Date.now() - started, pageLoggedMs);
     if (Date.now() - started >= graceMs && polls % CTA_SCAN_EVERY_POLLS === 0) {
       const scan = await scanLobbyPrimaryCta(page);
       lastLabels = scan.labels;
@@ -311,8 +399,12 @@ export function withPinnedMeetLocale(meetingUrl: string, locale: string): string
   }
 }
 
-/** How many more times the meeting link is opened after Google turned the bot away from it. */
-export const MEET_REDIRECT_RETRIES = 2;
+/**
+ * How many more times the meeting link is opened after Google turned the bot away from it. Each
+ * load is refused or let in on its own: 8 of 20 loads were refused in a pod on an Attend dev
+ * cluster (2026-12-07, longest run 3), so ten loads all refused is about one join in a thousand.
+ */
+export const MEET_REDIRECT_RETRIES = 9;
 const MEET_REDIRECT_SETTLE_MS = 3000;
 
 /**
@@ -349,7 +441,10 @@ export async function withMeetLinkRetry<T>(
     try {
       return await attempt();
     } catch (e) {
-      if (tried >= retries || !(await opts.offTheMeeting())) throw e;
+      // A page that cannot be read is not known to be off the meeting: the join's own error stands.
+      let away = false;
+      try { away = await opts.offTheMeeting(); } catch { /* unreadable page */ }
+      if (tried >= retries || !away) throw e;
       opts.log(`Google turned the bot away from the meeting (try ${tried + 1} of ${retries + 1}); opening the link again.`);
       await opts.reopen();
     }
@@ -494,13 +589,27 @@ export async function joinGoogleMeeting(
     await page.fill(selector, text);
   };
 
-  if (botConfig.authenticated) {
+  // Google refuses a load of the meeting link about as often as it lets one in, signed in or not,
+  // and each load is judged on its own: either lobby is opened again when the page was turned away.
+  const meetLinkRetry = {
+    offTheMeeting: turnedAway,
+    reopen: async () => {
+      await page.goto(navUrl, { waitUntil: "domcontentloaded" });
+      await page.waitForTimeout(MEET_REDIRECT_SETTLE_MS);
+    },
+    log,
+  };
+  await withMeetLinkRetry(() => (botConfig.authenticated ? joinSignedIn() : joinAsGuest()), meetLinkRetry);
+
+  async function joinSignedIn(): Promise<void> {
     // Authenticated flow: browser is logged into Google, skip name input
     log("Authenticated mode: skipping name input (using Google account identity)");
 
     // Wait for the lobby to fully load (SPA needs time after domcontentloaded)
     log("Waiting for lobby to load...");
     await page.waitForTimeout(5000);
+    // A refused load shows here already; the mic and camera steps below would only wait on it.
+    await stopIfTurnedAway(page, "the signed-in lobby", turnedAway);
 
     // Diagnostic screenshot to see what the lobby shows
     await page.screenshot({ path: '/app/storage/screenshots/bot-checkpoint-auth-lobby.png', fullPage: true });
@@ -527,7 +636,8 @@ export async function joinGoogleMeeting(
       page,
       googleAuthJoinCtaSelectors,
       30000,
-      "authenticated join CTA"
+      "authenticated join CTA",
+      turnedAway
     );
 
     // Signed-out guard: a guest lobby (name input rendered) means the persisted
@@ -543,21 +653,18 @@ export async function joinGoogleMeeting(
       );
     }
 
+    // What the lobby says at the click, the account it joins as included: the only trace of
+    // whether Google took the session once the pod is gone.
+    log(describeLobbyPage("the join click", page.url(), await visiblePageText(page), 0));
     await clickHandle(ctaHandle, "authenticated_join");
     log(`Bot clicked the authenticated join CTA (via ${ctaSelector}).`);
 
     await page.screenshot({ path: '/app/storage/screenshots/bot-checkpoint-0-after-join-now.png', fullPage: true });
     log("📸 Screenshot taken: After join click (authenticated)");
-  } else {
-    await withMeetLinkRetry(() => joinAsGuest(), {
-      offTheMeeting: async () =>
-        isOffTheMeeting(page.url(), navUrl, await page.locator("body").innerText().catch(() => "")),
-      reopen: async () => {
-        await page.goto(navUrl, { waitUntil: "domcontentloaded" });
-        await page.waitForTimeout(MEET_REDIRECT_SETTLE_MS);
-      },
-      log,
-    });
+  }
+
+  async function turnedAway(): Promise<boolean> {
+    return isOffTheMeeting(page.url(), navUrl, await visiblePageText(page));
   }
 
   async function joinAsGuest(): Promise<void> {
@@ -568,7 +675,13 @@ export async function joinGoogleMeeting(
       page,
       googleNameInputSelectors,
       120000,
-      "name input"
+      "name input",
+      turnedAway,
+      {
+        selectors: googleContinueAsGuestSelectors,
+        label: "Continue as guest",
+        click: (handle) => clickHandle(handle, "continue_as_guest"),
+      }
     );
     log("Name input field found.");
 
@@ -590,7 +703,8 @@ export async function joinGoogleMeeting(
       page,
       googleJoinButtonSelectors,
       60000,
-      "join button"
+      "join button",
+      turnedAway
     );
     await clickHandle(joinHandle!, "ask_to_join");
     log(`${botName} joined the Google Meet Meeting.`);

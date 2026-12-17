@@ -617,7 +617,7 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
   // getAuthenticatedBrowserArgs() is the minimal clean set remote-browser uses for signed-in
   // joins; getJoinBrowserArgs() adds the fake-device / autoplay flags the join lane needs. The
   // join args win on conflict (later wins in Chromium arg parsing).
-  const args = [...getAuthenticatedBrowserArgs(), ...getJoinBrowserArgs()];
+  const args = [...getAuthenticatedBrowserArgs(), ...getJoinBrowserArgs(inv.platform)];
   const { context, page } = await launchPersistentBrowser({ dataDir, args });
 
   // A saved Google session (BOT_GOOGLE_SESSION) has to be in the browser before the meeting page

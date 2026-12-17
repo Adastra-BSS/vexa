@@ -96,9 +96,16 @@ export const JOIN_BROWSER_ARGS: readonly string[] = [
  *  that feature too or screenshots fall back to the legacy surface. */
 export const MEDIA_FEATURE_ARGS: readonly string[] = ["--enable-features=SharedArrayBuffer,CDPScreenshotNewSurface"];
 
+/** The platforms launched with MEDIA_FEATURE_ARGS. A page that finds SharedArrayBuffer may pick a
+ *  different media path than one that does not - that is why Teams needs it - so a platform that
+ *  never needed it launches as it always did. */
+export const MEDIA_FEATURE_PLATFORMS: readonly string[] = ["teams"];
+
 /** The canonical join launch args, as a fresh mutable array per call. Includes
  *  the pinned-locale flags (#856) so every launch path — production bot and the
- *  debug harness — is byte-identical and speaks the same UI language. */
-export function getJoinBrowserArgs(): string[] {
-  return [...JOIN_BROWSER_ARGS, ...getLocaleBrowserArgs(), ...MEDIA_FEATURE_ARGS];
+ *  debug harness — is byte-identical and speaks the same UI language. `platform`
+ *  is the meeting's platform; a launch that names none gets no platform's flags. */
+export function getJoinBrowserArgs(platform?: string): string[] {
+  const media = platform && MEDIA_FEATURE_PLATFORMS.includes(platform) ? MEDIA_FEATURE_ARGS : [];
+  return [...JOIN_BROWSER_ARGS, ...getLocaleBrowserArgs(), ...media];
 }
