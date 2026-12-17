@@ -26,6 +26,7 @@
  */
 import {
   launchPersistentBrowser,
+  launchSessionBrowser,
   syncBrowserDataFromS3,
   syncBrowserDataToS3,
   cleanStaleLocks,
@@ -35,7 +36,7 @@ import {
   type Page,
   type BrowserContext,
 } from '@vexa/remote-browser';
-import { getDeclaredAutomationBrowserArgs, getJoinBrowserArgs } from '@vexa/join';
+import { getJoinBrowserArgs } from '@vexa/join';
 import type { RecordingMasterFormat } from '@vexa/recording';
 import { isMixedLanePlatform, type Invocation } from './config.js';
 import type { BotPipeline } from './pipeline.js';
@@ -47,7 +48,7 @@ import type { SpeakerTimeline } from './speaker-timeline.js';
 import { createTtsPlayback } from './tts-playback.js';
 import { wantsVideoCapture } from './video-recording.js';
 import { loadLogoCameraInitScript } from './logo-camera.js';
-import { loadGoogleSession, signedInMeetLaunch } from './google-session.js';
+import { loadGoogleSession } from './google-session.js';
 import { videoSendStatsInitScript } from './video-send-stats.js';
 
 /** Float32 PCM → base64 of its little-endian bytes — the EXACT codec wire payload, so a stored
@@ -617,24 +618,17 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
   // getAuthenticatedBrowserArgs() is the minimal clean set remote-browser uses for signed-in
   // joins; getJoinBrowserArgs() adds the fake-device / autoplay flags the join lane needs. The
   // join args win on conflict (later wins in Chromium arg parsing).
-  // A Meet bot with a saved Google session is the exception: see signedInMeetLaunch().
-  const signedIn = signedInMeetLaunch(inv.platform);
-  const args = signedIn
-    ? getDeclaredAutomationBrowserArgs()
-    : [...getAuthenticatedBrowserArgs(), ...getJoinBrowserArgs(inv.platform)];
-  const { context, page } = await launchPersistentBrowser({
-    dataDir,
-    args,
-    ...(signedIn ? { headless: signedIn.headless, channel: signedIn.channel } : {}),
-  });
-  if (signedIn) console.log('[bot] google-session: headless launch with plain flags');
+  const args = [...getAuthenticatedBrowserArgs(), ...getJoinBrowserArgs(inv.platform)];
 
   // A saved Google session (BOT_GOOGLE_SESSION) has to be in the browser before the meeting page
-  // opens: Meet decides between the guest lobby and the signed-in one on its first load.
+  // opens: Meet decides between the guest lobby and the signed-in one on its first load. It also
+  // must not sit in a browser started on a profile folder, where Google cancels it within minutes
+  // (see launchSessionBrowser), so that bot gets a browser with no profile behind it.
   const googleSession = loadGoogleSession(inv.platform);
+  const sessionBrowser = googleSession ? await launchSessionBrowser({ args, cookies: googleSession.cookies }) : null;
+  const { context, page } = sessionBrowser ?? (await launchPersistentBrowser({ dataDir, args }));
   if (googleSession) {
-    await context.addCookies(googleSession.cookies);
-    console.log(`[bot] google-session: ${googleSession.cookies.length} cookie(s) loaded, joining signed in`);
+    console.log(`[bot] google-session: ${googleSession.cookies.length} cookie(s) loaded without a profile folder, joining signed in`);
   }
 
   // Voice-agent gate the page reads to decide whether to keep the mic hot (production parity).
@@ -852,6 +846,8 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
     page,
     async close() {
       await context.close().catch(() => { /* best-effort */ });
+      // A session browser is not owned by its context, so it has to be closed by itself.
+      if (sessionBrowser) await sessionBrowser.close().catch(() => { /* best-effort */ });
       // Write-back on clean teardown (#725): Google rotates session cookies during use, so the
       // durable copy is refreshed from the LIVE profile dir after the context flushes — the next
       // spawn restores the freshest state instead of a decaying snapshot. Clean teardown only:
