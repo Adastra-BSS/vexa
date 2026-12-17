@@ -17,6 +17,10 @@ export interface LaunchPersistentOptions {
   args: string[];
   /** Headed by default (Xvfb under VNC); pass true only for headless contexts. */
   headless?: boolean;
+  /** Which browser build to launch. A headless launch that names none gets Playwright's separate
+   *  headless-shell binary, which the bot image does not carry; 'chromium' runs the full build in
+   *  its own headless mode. */
+  channel?: string;
   /** Pinned UI locale (#856) — sets navigator.language / Accept-Language on the
    *  context. Defaults to BOT_UI_LOCALE (env), else en-US. Keeps the page-level
    *  locale byte-identical to the --lang launch flag the caller passes in args. */
@@ -30,6 +34,7 @@ export async function launchPersistentBrowser(
   const locale = opts.locale ?? ((process.env.BOT_UI_LOCALE || '').trim() || 'en-US');
   const context = await chromium.launchPersistentContext(dataDir, {
     headless: opts.headless ?? false,
+    ...(opts.channel ? { channel: opts.channel } : {}),
     ignoreDefaultArgs: ['--enable-automation'],
     args: opts.args,
     viewport: null,

@@ -15,7 +15,7 @@ import {
 } from '@vexa/join';
 import type { BotStatus } from './contracts.js';
 import type { Invocation } from './config.js';
-import { joinsSignedInToGoogle } from './google-session.js';
+import { joinsSignedInToGoogle, signedInMeetLaunch } from './google-session.js';
 import { holdUntilJoinTime } from './join-hold.js';
 import type { JoinDriver, JoinOutcome, JoinResult } from './ports.js';
 
@@ -79,6 +79,7 @@ export function createBrowserJoinDriver(
           passcode: inv.passcode,                      // zoom passcode screen / jitsi room password
           // Signed in either way: a restored browser profile, or a saved Google session.
           authenticated: inv.authenticated || joinsSignedInToGoogle(inv.platform),
+          uiInteractionMode: signedInMeetLaunch(inv.platform)?.uiInteractionMode,
           waitingRoomTimeoutMs: inv.automaticLeave?.waitingRoomTimeout,
           hooks: { onState: (s: JoinState) => { const bs = mapState(s); if (bs) void report(bs); } },
         });

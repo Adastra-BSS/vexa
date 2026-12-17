@@ -35,7 +35,7 @@ import {
   type Page,
   type BrowserContext,
 } from '@vexa/remote-browser';
-import { getJoinBrowserArgs } from '@vexa/join';
+import { getDeclaredAutomationBrowserArgs, getJoinBrowserArgs } from '@vexa/join';
 import type { RecordingMasterFormat } from '@vexa/recording';
 import { isMixedLanePlatform, type Invocation } from './config.js';
 import type { BotPipeline } from './pipeline.js';
@@ -47,7 +47,7 @@ import type { SpeakerTimeline } from './speaker-timeline.js';
 import { createTtsPlayback } from './tts-playback.js';
 import { wantsVideoCapture } from './video-recording.js';
 import { loadLogoCameraInitScript } from './logo-camera.js';
-import { loadGoogleSession } from './google-session.js';
+import { loadGoogleSession, signedInMeetLaunch } from './google-session.js';
 import { videoSendStatsInitScript } from './video-send-stats.js';
 
 /** Float32 PCM → base64 of its little-endian bytes — the EXACT codec wire payload, so a stored
@@ -617,8 +617,17 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
   // getAuthenticatedBrowserArgs() is the minimal clean set remote-browser uses for signed-in
   // joins; getJoinBrowserArgs() adds the fake-device / autoplay flags the join lane needs. The
   // join args win on conflict (later wins in Chromium arg parsing).
-  const args = [...getAuthenticatedBrowserArgs(), ...getJoinBrowserArgs(inv.platform)];
-  const { context, page } = await launchPersistentBrowser({ dataDir, args });
+  // A Meet bot with a saved Google session is the exception: see signedInMeetLaunch().
+  const signedIn = signedInMeetLaunch(inv.platform);
+  const args = signedIn
+    ? getDeclaredAutomationBrowserArgs()
+    : [...getAuthenticatedBrowserArgs(), ...getJoinBrowserArgs(inv.platform)];
+  const { context, page } = await launchPersistentBrowser({
+    dataDir,
+    args,
+    ...(signedIn ? { headless: signedIn.headless, channel: signedIn.channel } : {}),
+  });
+  if (signedIn) console.log('[bot] google-session: headless launch with plain flags');
 
   // A saved Google session (BOT_GOOGLE_SESSION) has to be in the browser before the meeting page
   // opens: Meet decides between the guest lobby and the signed-in one on its first load.

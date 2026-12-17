@@ -11,6 +11,7 @@ import {
   GOOGLE_SESSION_ENV,
   GoogleSessionError,
   joinsSignedInToGoogle,
+  signedInMeetLaunch,
   loadGoogleSession,
 } from './google-session.js';
 
@@ -67,6 +68,18 @@ console.log('joinsSignedInToGoogle');
 check('a Meet bot with a session takes the signed-in lobby', joinsSignedInToGoogle('google_meet', env(SIGNED_IN)));
 check('a Meet bot without one takes the guest lobby', !joinsSignedInToGoogle('google_meet', env()));
 check('a Teams bot never does', !joinsSignedInToGoogle('teams', env(SIGNED_IN)));
+
+console.log('signedInMeetLaunch');
+{
+  const launch = signedInMeetLaunch('google_meet', env(SIGNED_IN));
+  check('a signed-in Meet bot launches headless: Google kept the session for that browser and cancelled it for the headed one',
+    launch?.headless === true);
+  check('on the full Chromium build, not the separate headless shell the image does not carry', launch?.channel === 'chromium');
+  check('with input through the page: a headless browser has no window for OS-level input to land on',
+    launch?.uiInteractionMode === 'synthetic');
+}
+check('a Meet bot without a session launches as it always did', signedInMeetLaunch('google_meet', env()) === null);
+check('so does a Teams bot, session or not', signedInMeetLaunch('teams', env(SIGNED_IN)) === null);
 
 console.log(`\n${failed === 0 ? 'all passed' : `${failed} failed`}`);
 if (failed) process.exit(1);

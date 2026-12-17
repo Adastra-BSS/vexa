@@ -60,6 +60,27 @@ export function joinsSignedInToGoogle(platform: Platform, env: NodeJS.ProcessEnv
   return configured(platform, env) !== '';
 }
 
+/** How the browser of a bot that joins signed in is launched, where that differs from every other bot. */
+export interface SignedInLaunch {
+  headless: true;
+  channel: 'chromium';
+  uiInteractionMode: 'synthetic';
+}
+
+/**
+ * The launch of a Meet bot that joins signed in, or null for every other bot, which launches as it
+ * always did.
+ *
+ * Google cancels a saved session it sees in the bot's usual browser - headed on Xvfb, with the
+ * flags that make it pass for an ordinary one - and keeps it in the same Chromium build run
+ * headless with plain flags (Attend dev cluster, 2026-12-17). A headless browser has no window, so
+ * the join's clicks go through the page instead of OS-level input.
+ */
+export function signedInMeetLaunch(platform: Platform, env: NodeJS.ProcessEnv = process.env): SignedInLaunch | null {
+  if (!joinsSignedInToGoogle(platform, env)) return null;
+  return { headless: true, channel: 'chromium', uiInteractionMode: 'synthetic' };
+}
+
 /** The session to load into the browser before the meeting page opens, or null when none is configured. */
 export function loadGoogleSession(platform: Platform, env: NodeJS.ProcessEnv = process.env): GoogleSession | null {
   const value = configured(platform, env);

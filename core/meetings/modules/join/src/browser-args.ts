@@ -109,3 +109,18 @@ export function getJoinBrowserArgs(platform?: string): string[] {
   const media = platform && MEDIA_FEATURE_PLATFORMS.includes(platform) ? MEDIA_FEATURE_ARGS : [];
   return [...JOIN_BROWSER_ARGS, ...getLocaleBrowserArgs(), ...media];
 }
+
+/** The launch args for a browser that does not hide what it is: what a headless Chromium needs to
+ *  start in the bot's container and capture a meeting, and nothing that makes it pass for an
+ *  ordinary browser - no switched-off automation marker, no incognito, no window geometry. Google
+ *  Meet honours a saved sign-in in this browser and cancels it in one launched with
+ *  JOIN_BROWSER_ARGS (Attend dev cluster, 2026-12-17, in this image). A subset of
+ *  getJoinBrowserArgs(), so the flags the capture relies on mean the same in both. */
+export function getDeclaredAutomationBrowserArgs(): string[] {
+  return [
+    "--no-sandbox",
+    "--use-fake-ui-for-media-stream",
+    "--autoplay-policy=no-user-gesture-required",
+    ...getLocaleBrowserArgs(),
+  ];
+}
