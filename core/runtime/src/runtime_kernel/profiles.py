@@ -154,6 +154,9 @@ def default_registry() -> ProfileRegistry:
             # The deployment's own picture for that camera, a PNG as base64; unset, the bot shows
             # the logo it ships with.
             "BOT_LOGO_CAMERA_IMAGE",
+            # A saved Google session as base64 (bot src/google-session.ts): a Meet bot that gets it
+            # joins signed in to that account instead of as a guest. A credential.
+            "BOT_GOOGLE_SESSION",
             "RECORD_VIDEO",
             "RECORD_SEGMENT_SECONDS",
             "VIDEO_RESOLUTION",

@@ -274,3 +274,14 @@ def test_meeting_bot_forwards_the_logo_camera_image_when_set(monkeypatch):
     image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
     monkeypatch.setenv("BOT_LOGO_CAMERA_IMAGE", image)
     assert default_registry().get("meeting-bot").base_env["BOT_LOGO_CAMERA_IMAGE"] == image
+
+
+def test_meeting_bot_forwards_the_google_session_when_set(monkeypatch):
+    """BOT_GOOGLE_SESSION is a saved Google session as base64: a Meet bot that gets it joins signed
+    in. It must reach the bot unchanged, and unset must not reach it at all, so the bot joins as a
+    guest."""
+    monkeypatch.delenv("BOT_GOOGLE_SESSION", raising=False)
+    assert "BOT_GOOGLE_SESSION" not in default_registry().get("meeting-bot").base_env
+    session = "eyJjb29raWVzIjogW10sICJvcmlnaW5zIjogW119=="
+    monkeypatch.setenv("BOT_GOOGLE_SESSION", session)
+    assert default_registry().get("meeting-bot").base_env["BOT_GOOGLE_SESSION"] == session

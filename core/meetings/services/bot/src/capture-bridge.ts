@@ -47,6 +47,7 @@ import type { SpeakerTimeline } from './speaker-timeline.js';
 import { createTtsPlayback } from './tts-playback.js';
 import { wantsVideoCapture } from './video-recording.js';
 import { loadLogoCameraInitScript } from './logo-camera.js';
+import { loadGoogleSession } from './google-session.js';
 import { videoSendStatsInitScript } from './video-send-stats.js';
 
 /** Float32 PCM → base64 of its little-endian bytes — the EXACT codec wire payload, so a stored
@@ -618,6 +619,14 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
   // join args win on conflict (later wins in Chromium arg parsing).
   const args = [...getAuthenticatedBrowserArgs(), ...getJoinBrowserArgs()];
   const { context, page } = await launchPersistentBrowser({ dataDir, args });
+
+  // A saved Google session (BOT_GOOGLE_SESSION) has to be in the browser before the meeting page
+  // opens: Meet decides between the guest lobby and the signed-in one on its first load.
+  const googleSession = loadGoogleSession(inv.platform);
+  if (googleSession) {
+    await context.addCookies(googleSession.cookies);
+    console.log(`[bot] google-session: ${googleSession.cookies.length} cookie(s) loaded, joining signed in`);
+  }
 
   // Voice-agent gate the page reads to decide whether to keep the mic hot (production parity).
   await context.addInitScript(`window.__vexa_voice_agent_enabled = ${!!inv.voiceAgentEnabled};`);
