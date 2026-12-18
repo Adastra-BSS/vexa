@@ -50,6 +50,7 @@ import { wantsVideoCapture } from './video-recording.js';
 import { loadLogoCameraInitScript } from './logo-camera.js';
 import { loadGoogleSession } from './google-session.js';
 import { videoSendStatsInitScript } from './video-send-stats.js';
+import { audioRecvStatsInitScript } from './audio-recv-stats.js';
 
 /** Float32 PCM → base64 of its little-endian bytes — the EXACT codec wire payload, so a stored
  *  captured-signal.v1 frame round-trips through @vexa/capture-codec (encode→decode→same PCM). */
@@ -830,6 +831,9 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
     await context.addInitScript(
       `try { window.VexaBrowserUtils && window.VexaBrowserUtils.installRemoteAudioHook && window.VexaBrowserUtils.installRemoteAudioHook({}); } catch (e) {}`,
     ).catch(() => { /* non-fatal */ });
+    // What arrives on those connections, in numbers: tracks that carry zeros look the same
+    // whether the platform sends nothing, sends silence, or the browser is not decoding.
+    await context.addInitScript(audioRecvStatsInitScript()).catch(() => { /* non-fatal */ });
   }
 
   // Observability (L4): route the page-side capture's log(m) → container stdout. gmeet-capture
