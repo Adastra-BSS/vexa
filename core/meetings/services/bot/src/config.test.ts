@@ -10,7 +10,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseInvocation, loadInvocation, InvocationError, speakerStreamConfigFromEnv } from './config.js';
+import { parseInvocation, loadInvocation, InvocationError, speakerStreamConfigFromEnv, isMixedLanePlatform, mirrorsRemoteAudio } from './config.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const GOLDEN_DIR = join(HERE, '..', '..', '..', 'contracts', 'invocation.v1', 'golden');
@@ -70,6 +70,15 @@ for (const g of goldens) {
 }
 
 if (failed) { console.error(`\n❌ config (L1/L2): ${failed} check(s) FAILED.`); process.exit(1); }
+{
+  // The remote-audio hook is not the mixed lane's alone: Meet's page stopped rendering <audio>
+  // elements for a signed-in bot (2026-12-18), and the hook is where its audio can still be had.
+  check('teams, zoom and jitsi mirror remote audio', ['teams', 'zoom', 'jitsi'].every((p) => mirrorsRemoteAudio(p)));
+  check('google meet mirrors remote audio too', mirrorsRemoteAudio('google_meet'));
+  check('google meet still rides the per-channel lane', !isMixedLanePlatform('google_meet'));
+  check('an unknown platform mirrors nothing', !mirrorsRemoteAudio('webex'));
+}
+
 console.log('\n✅ config (L1/L2): the goldens parse, the env helper round-trips, and off-contract input fails fast (ajv ≡ invocation.v1).');
 
 // ── speaker-stream env tuning ─────────────────────────────────────────────────

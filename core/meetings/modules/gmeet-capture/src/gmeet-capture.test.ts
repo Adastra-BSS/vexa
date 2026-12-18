@@ -6,7 +6,7 @@
  */
 import { pickBoundName } from "./gmeet-capture-v1.js";
 import { GmeetChannelBinder } from "./gmeet-channel-binder.js";
-import { summarizeMediaElements } from "./gmeet-capture.js";
+import { summarizeMediaElements, tapKey } from "./gmeet-capture.js";
 
 let failed = 0;
 const check = (name: string, cond: boolean) => { console.log(`  ${cond ? "✅" : "❌"} ${name}`); if (!cond) failed++; };
@@ -30,6 +30,11 @@ const b2 = new GmeetChannelBinder({ minScore: 2.5 });
 b2.recordGlow("Zoe", false, 0);
 b2.nameForChannel(7, 0, 0.5);                             // a single loud frame → score 1 < minScore
 check("below the confidence floor → UNKNOWN (leak-free, never a guess)", b2.nameForChannel(7, 10, 0) === undefined);
+
+// tapKey - one tap per audio track, however many elements or streams carry it.
+check("two streams carrying the same track are one tap", tapKey("stream-a", ["track-1"]) === tapKey("stream-b", ["track-1"]));
+check("different tracks are different taps", tapKey("stream-a", ["track-1"]) !== tapKey("stream-a", ["track-2"]));
+check("a stream with no audio track falls back to its own id", tapKey("stream-a", []) === "stream:stream-a");
 
 // summarizeMediaElements - what the page holds when no stream could be tapped, as one log line.
 check("an empty page says so", summarizeMediaElements([]) === "no audio or video elements on the page");

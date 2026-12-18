@@ -63,6 +63,15 @@ export function summarizeMediaElements(elements: MediaElementFacts[]): string {
   );
 }
 
+/**
+ * What makes two elements the same tap: the audio track, not the stream. One remote track can sit
+ * in the page's own element and in a mirrored one (the remote-audio hook), each under a different
+ * stream, and tapping both would deliver every word twice.
+ */
+export function tapKey(streamId: string, audioTrackIds: string[]): string {
+  return audioTrackIds.length > 0 ? `track:${audioTrackIds[0]}` : `stream:${streamId}`;
+}
+
 export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
   const log = opts.log || (() => { /* silent */ });
   const SR = opts.targetSampleRate ?? 16000;
@@ -73,9 +82,11 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
 
   let running = false;
   let rescanTimer: ReturnType<typeof setInterval> | null = null;
-  const connectedStreamIds = new Set<string>();
+  const connectedTaps = new Set<string>();
   const contexts: AudioContext[] = [];
   let nextIndex = 0;
+
+  const keyOf = (stream: MediaStream): string => tapKey(stream.id, stream.getAudioTracks().map((t) => t.id));
 
   function findMediaElements(): HTMLMediaElement[] {
     return Array.from(document.querySelectorAll('audio, video')).filter((el: any) =>
@@ -103,7 +114,7 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
   // the page changes, without a line every 15 s for a meeting that is simply empty.
   let emptyReports = 4;
   function reportIfNothingTapped(when: string): void {
-    if (connectedStreamIds.size > 0 || emptyReports <= 0) return;
+    if (connectedTaps.size > 0 || emptyReports <= 0) return;
     emptyReports--;
     try { log(`no stream to tap ${when}: ${summarizeMediaElements(mediaElementFacts())}`); } catch { /* diagnostic only */ }
   }
@@ -112,8 +123,8 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
     try {
       const stream: MediaStream = (el as any).srcObject;
       if (!stream || stream.getAudioTracks().length === 0) return false;
-      const streamId = stream.id;
-      if (connectedStreamIds.has(streamId)) return false;
+      const key = keyOf(stream);
+      if (connectedTaps.has(key)) return false;
 
       const ctx = new AudioContext({ sampleRate: SR });
       // Chrome's autoplay policy can create the context SUSPENDED (no user gesture) → the worklet
@@ -133,11 +144,11 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
         else if (seen % 250 === 0) log(`stream ${index} silent seen=${seen} emitted=${emitted} max=${maxVal.toFixed(4)} ctx=${ctx.state}`);
       }).then((node) => { source.connect(node); node.connect(ctx.destination); })
         .catch((err: any) => console.log(`[gmeet-capture] worklet init failed: ${err?.message}`));
-      connectedStreamIds.add(streamId);
+      connectedTaps.add(key);
       contexts.push(ctx);
 
       const track = stream.getAudioTracks()[0];
-      track.addEventListener('ended', () => { connectedStreamIds.delete(streamId); });
+      track.addEventListener('ended', () => { connectedTaps.delete(key); });
 
       log(`stream ${index} connected (track ${track.id.substring(0, 8)})`);
       return true;
@@ -169,14 +180,14 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
         if (!running) return;
         for (const el of findMediaElements()) {
           const stream: MediaStream = (el as any).srcObject;
-          if (stream && !connectedStreamIds.has(stream.id)) {
+          if (stream && !connectedTaps.has(keyOf(stream))) {
             if (connectElement(el, nextIndex)) nextIndex++;
           }
         }
         reportIfNothingTapped('on rescan');
       }, RESCAN);
 
-      log(`capture started with ${connectedStreamIds.size} stream(s)`);
+      log(`capture started with ${connectedTaps.size} stream(s)`);
       reportIfNothingTapped('at start');
     },
 
@@ -185,11 +196,11 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
       if (rescanTimer !== null) { clearInterval(rescanTimer); rescanTimer = null; }
       for (const ctx of contexts) { try { ctx.close(); } catch { /* ignore */ } }
       contexts.length = 0;
-      connectedStreamIds.clear();
+      connectedTaps.clear();
       nextIndex = 0;
       log('capture stopped');
     },
 
-    streamCount(): number { return connectedStreamIds.size; },
+    streamCount(): number { return connectedTaps.size; },
   };
 }

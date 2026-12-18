@@ -38,7 +38,7 @@ import {
 } from '@vexa/remote-browser';
 import { getJoinBrowserArgs } from '@vexa/join';
 import type { RecordingMasterFormat } from '@vexa/recording';
-import { isMixedLanePlatform, type Invocation } from './config.js';
+import { isMixedLanePlatform, mirrorsRemoteAudio, type Invocation } from './config.js';
 import type { BotPipeline } from './pipeline.js';
 import type { BotRecordingSink } from './recording.js';
 import type { TelemetrySink } from './ports.js';
@@ -825,7 +825,8 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
   // tracks, and hooking RTCPeerConnection is version-proof where its DOM <audio> ids are not.
   // MUST run before the page builds its RTCPeerConnections; addInitScript
   // runs at document-start, after the bundle above has defined window.VexaBrowserUtils. (L4 — Zoom/Teams.)
-  if (isMixedLanePlatform(inv.platform)) {
+  // Meet takes it too (mirrorsRemoteAudio): its own <audio> elements are not always there.
+  if (mirrorsRemoteAudio(inv.platform)) {
     await context.addInitScript(
       `try { window.VexaBrowserUtils && window.VexaBrowserUtils.installRemoteAudioHook && window.VexaBrowserUtils.installRemoteAudioHook({}); } catch (e) {}`,
     ).catch(() => { /* non-fatal */ });

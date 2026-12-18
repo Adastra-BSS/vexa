@@ -37,6 +37,16 @@ export function isMixedLanePlatform(p: Platform | string): boolean {
   return p === 'zoom' || p === 'teams' || p === 'jitsi';
 }
 
+/** True for platforms whose remote audio is mirrored off the call's connection into hidden
+ *  <audio> elements (installRemoteAudioHook). The mixed lane needs it because Zoom and Teams
+ *  render no per-participant <audio>. Google Meet rides the per-channel lane off the page's own
+ *  <audio> elements, but its page does not always render them: a signed-in bot sat in a talking
+ *  meeting with none on the page (2026-12-18, three runs), so Meet takes the same mirror and the
+ *  per-channel capture taps whichever elements exist. */
+export function mirrorsRemoteAudio(p: Platform | string): boolean {
+  return isMixedLanePlatform(p) || p === 'google_meet';
+}
+
 export interface AutomaticLeave {
   waitingRoomTimeout?: number;
   noOneJoinedTimeout?: number;
