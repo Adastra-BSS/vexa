@@ -16,7 +16,7 @@ import addFormats from 'ajv-formats';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createOrchestrator, CONTROL_PLANE_UNREACHABLE, CONTROL_PLANE_UNREACHABLE_EXIT, DEFAULT_LEAVE_NOTICE_TEXT, leaveNoticeKind, resolveLeaveNoticeTexts, type LeaveNoticeKind, type MeetingResult } from './orchestrator.js';
+import { createOrchestrator, CONTROL_PLANE_UNREACHABLE, CONTROL_PLANE_UNREACHABLE_EXIT, TERMINATED_REASON_TEXT, DEFAULT_LEAVE_NOTICE_TEXT, leaveNoticeKind, resolveLeaveNoticeTexts, type LeaveNoticeKind, type MeetingResult } from './orchestrator.js';
 import { createLivePipeline } from './pipeline.js';
 import { canTransition, type Act, type BotStatus, type CompletionReason, type LifecycleEvent, type TranscriptSegment } from './contracts.js';
 import type { ActsSource, JoinDriver, JoinOutcome, LifecycleSink, TranscriptSink, PrimaryReachability, RemovalKind } from './ports.js';
@@ -380,7 +380,8 @@ async function main(): Promise<void> {
     setTimeout(() => o.stop(), 5);
     const res = await runP;
     check('stop(): completed(stopped) — worker is disposable, never hangs after active',
-      res.status === 'completed' && last(lc.events).completion_reason === 'stopped');
+      res.status === 'completed' && last(lc.events).completion_reason === 'stopped'
+      && last(lc.events).reason === undefined);
   }
 
   // ── a signal ends the active phase as completed(terminated); a `leave` act still ends it stopped ──
@@ -391,7 +392,8 @@ async function main(): Promise<void> {
     setTimeout(() => o.stop('terminated'), 5);
     const res = await runP;
     check('stop("terminated"): completed(terminated), exit 0',
-      res.status === 'completed' && res.exitCode === 0 && last(lc.events).completion_reason === 'terminated');
+      res.status === 'completed' && res.exitCode === 0 && last(lc.events).completion_reason === 'terminated'
+      && last(lc.events).reason === TERMINATED_REASON_TEXT);
   }
 
   // ── REGRESSION: fire-and-forget driver reports stay ORDERED through a slow sink (no reorder) ──
