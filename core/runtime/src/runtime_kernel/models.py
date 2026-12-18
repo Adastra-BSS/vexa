@@ -24,6 +24,7 @@ class StopReason(str, Enum):
     oom = "oom"
     start_failed = "start_failed"
     max_lifetime = "max_lifetime"
+    lost = "lost"
 
 
 class BackendKind(str, Enum):

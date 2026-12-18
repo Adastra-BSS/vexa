@@ -7,10 +7,13 @@
  * mid-capture. Two halves fix that: the entrypoint FORWARDS the signal to node (entrypoint.sh —
  * bash as PID 1 forwarded nothing), and this module makes the handling BOUNDED:
  *
- *   1. a termination signal triggers the orchestrator's graceful end (`stop('stopped')`): leave
- *      the meeting → stop the pipeline → flush the recording → POST the terminal lifecycle
+ *   1. a termination signal triggers the orchestrator's graceful end (`stop('terminated')`):
+ *      leave the meeting → stop the pipeline → flush the recording → POST the terminal lifecycle
  *      callback → exit 0 through the normal run() path (the orchestrator already caps the
- *      platform leave itself at 8s);
+ *      platform leave itself at 8s). The reason is `terminated`, not `stopped`: a user stop
+ *      reaches an active bot as an acts.v1 `leave`, so a signal means something outside the stop
+ *      path ended the bot - an eviction, a drain, a Pod delete, a runtime limit. When a user stop
+ *      did fall back to a signal, meeting-api's `stop_requested` turns it back into `stopped`;
  *   2. a force-exit WATCHDOG is armed (default 20s — inside the runtime's SIGTERM→SIGKILL stop
  *      grace, RUNTIME_STOP_GRACE_SEC=30): if the graceful path wedges (a hung browser teardown,
  *      a stuck upload), exit 1 — honest (the leave did NOT complete) but with the terminal
@@ -38,8 +41,8 @@ export interface SignalTarget {
 }
 
 export interface SignalOptions {
-  /** The graceful end — the orchestrator's `stop` (resolves run() → completed(stopped) → exit 0). */
-  stop: (reason: 'stopped') => void;
+  /** The graceful end — the orchestrator's `stop` (resolves run() → completed(terminated) → exit 0). */
+  stop: (reason: 'terminated') => void;
   /** Force-exit bound in ms; defaults to BOT_SIGTERM_GRACE_MS / 20s. */
   graceMs?: number;
   /** Injectable process stand-in (tests); defaults to the real `process`. */
@@ -60,7 +63,7 @@ export function installSignalHandlers(opts: SignalOptions): () => void {
   const onSignal = () => {
     log(`[bot] termination signal — triggering graceful leave (force-exit watchdog ${graceMs}ms)`);
     try {
-      opts.stop('stopped');
+      opts.stop('terminated');
     } finally {
       if (watchdog == null) {
         watchdog = setTimeout(() => {

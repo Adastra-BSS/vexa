@@ -16,7 +16,10 @@ failed             ∅   (terminal)
 attribution (the control plane's reconcile path, when the workload dies before the bot reports
 `active`): `awaiting_admission` → `awaiting_admission_timeout` (reaped while waiting in the lobby —
 the room never admitted the bot), `requested`/`joining` → `join_failure` (died before it could
-join). The machine-checked
+join). An active bot whose workload is taken away ends `failed` at stage `active` with
+`workload_lost`: the runtime reported it `lost`/`failed`/`oom` with no terminal of the bot's own, or
+the bot reported `completed` + `terminated` (a signal ended its active phase) with no user stop behind
+it. `terminated` with a user stop is recorded as `stopped`; `terminated` is never stored. The machine-checked
 `canTransition` lives in the **runtime/bot implementation** (Stage 2) — the contract documents it; the
 impl enforces it (lean: no separate harness, B8).
 

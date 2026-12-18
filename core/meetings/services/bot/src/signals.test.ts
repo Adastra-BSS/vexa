@@ -3,7 +3,7 @@
  *
  * The release-eyeball incident: `docker stop -t 30` on live bots exited 137 — no graceful leave.
  * Asserts the node half of the fix:
- *   • SIGTERM triggers the orchestrator's graceful end (`stop('stopped')`) exactly once;
+ *   • SIGTERM triggers the orchestrator's graceful end (`stop('terminated')`) exactly once;
  *   • the force-exit watchdog fires exit(1) when the graceful path wedges — BOUNDED, never a hang
  *     that rides into the daemon's SIGKILL;
  *   • the watchdog does NOT fire when the worker finishes inside the grace (a clean leave keeps
@@ -64,7 +64,7 @@ const main = async () => {
       stop: (r) => stops.push(r), graceMs: 40, proc, log: () => {},
     });
     proc.emit('SIGTERM');
-    check('SIGTERM → orchestrator.stop("stopped")', stops.length === 1 && stops[0] === 'stopped',
+    check('SIGTERM → orchestrator.stop("terminated")', stops.length === 1 && stops[0] === 'terminated',
       JSON.stringify(stops));
     check('no premature force-exit', proc.exits.length === 0, JSON.stringify(proc.exits));
     await sleep(80); // the graceful path never completes → the watchdog must bound the exit
@@ -95,7 +95,7 @@ const main = async () => {
     const stops: string[] = [];
     installSignalHandlers({ stop: (r) => stops.push(r), graceMs: 5_000, proc, log: () => {} });
     proc.emit('SIGINT');
-    check('SIGINT → orchestrator.stop("stopped")', stops.length === 1 && stops[0] === 'stopped');
+    check('SIGINT → orchestrator.stop("terminated")', stops.length === 1 && stops[0] === 'terminated');
   }
 
   // ── grace resolver: env override; default bounded under the runtime's 30s stop grace ──

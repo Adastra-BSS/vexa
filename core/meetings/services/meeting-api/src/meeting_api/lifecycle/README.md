@@ -51,9 +51,17 @@ the parent persists. Each advance returns a `StatusChange` carrying the `meeting
 webhook body `{old_status, new_status, reason, transition_source ∈ user_stop|bot_callback|scheduler_timeout}`.
 
 ## P3d taxonomy
-TRANSIENT → retry: `awaiting_admission_timeout`, `join_failure`. PERMANENT → no retry → failed:
-`awaiting_admission_rejected`, `evicted`, `validation_error`, `max_bot_time_exceeded`, user `stopped`
-(+ `left_alone`/`startup_alone`, which are normal outcomes). Unknown/None → PERMANENT (fail-safe).
+TRANSIENT → retry: `awaiting_admission_timeout`, `join_failure`, `workload_lost`. PERMANENT → no
+retry → failed: `awaiting_admission_rejected`, `evicted`, `validation_error`, `max_bot_time_exceeded`,
+user `stopped` (+ `left_alone`/`startup_alone`, which are normal outcomes, and `terminated`, which is
+never stored). Unknown/None → PERMANENT (fail-safe).
+
+## Lost workloads
+An active bot whose workload is taken away ends `failed` at stage `active` with `workload_lost`: the
+bot reported `completed` + `terminated` (a signal ended its active phase) with no user stop on the
+record (`LifecycleSink.apply_change`), or the runtime reported its workload `lost`/`failed`/`oom` with
+no terminal of the bot's own (`reconcile.synthesize_terminal_for_dead_workload`). A user stop wins in
+both cases (`stopped`).
 
 ## Evals
 `tests/test_lifecycle_machine.py` (FSM) · `test_lifecycle_http.py` (receiver) ·

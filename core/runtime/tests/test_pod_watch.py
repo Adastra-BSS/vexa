@@ -5,8 +5,8 @@ Three seams, all offline:
 * ``K8sBackend.presences`` / ``exit_code`` over a faked ``subprocess.run`` - what one kubectl answer
   means, and above all that a lookup that FAILED is never read as a Pod that is gone;
 * ``Runtime.reap_missing`` over a fake backend - a finished Pod stops its workload at once with its
-  own exit code, two GONE answers in a row stop it with exactly the event a vanished Pod already
-  produces through ``get()``; anything else waits;
+  own exit code, two GONE answers in a row stop it as ``lost``; anything else waits;
+* ``Runtime.get`` over ``K8sBackend.look`` - a Pod a read finds gone is ``lost``, never completed;
 * the watch loop in ``__main__`` - off at interval 0, alive through a failing pass, and counting.
 """
 from __future__ import annotations
@@ -156,13 +156,16 @@ def test_a_start_refused_because_the_pod_exists_leaves_that_pod_alone(monkeypatc
         (pod_object("Succeeded"), (EXITED, 0)),
         (pod_object("Failed", exit_code=137), (EXITED, 137)),
         (pod_object("Failed"), (EXITED, 1)),
-        (pod_object("Failed", deleting=True, exit_code=2), (EXITED, 2)),
+        # A finished Pod that was deleted was taken by something other than stop(): gone, whatever
+        # its exit code - a SIGTERMed bot exits 0 after leaving a meeting it was still recording.
+        (pod_object("Failed", deleting=True, exit_code=2), (GONE, 2)),
+        (pod_object("Succeeded", deleting=True), (GONE, 0)),
         # Never started and being removed: it will never run, and on a dead node may never go away.
         (pod_object("Pending", deleting=True), (GONE, None)),
         (pod_object("Unknown"), (PRESENT, None)),
     ],
     ids=["running", "pending", "running-deleting", "succeeded", "failed-with-code", "failed-no-code",
-         "failed-deleting", "pending-deleting", "phase-unknown"],
+         "failed-deleting", "succeeded-deleting", "pending-deleting", "phase-unknown"],
 )
 def test_each_listed_pod_answers_for_its_workload(monkeypatch, pod, expected):
     fake_run(monkeypatch, stdout=pod_list(pod))
@@ -255,6 +258,86 @@ def test_an_unreadable_pod_is_not_an_exit(monkeypatch, stdout):
     assert K8sBackend().exit_code(HANDLE) is None
 
 
+def test_a_finished_pod_that_was_deleted_has_exited_with_its_own_code(monkeypatch):
+    fake_run(monkeypatch, stdout=pod("Failed", deleting=True, exit_code=143))
+
+    assert K8sBackend().exit_code(HANDLE) == 143
+
+
+# ── look ─────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({"returncode": 1, "stderr": NOT_FOUND}, (GONE, None)),
+        ({"returncode": 1, "stderr": GENERIC_404}, (UNKNOWN, None)),
+        ({"returncode": 1, "stderr": "error: You must be logged in to the server (Unauthorized)"}, (UNKNOWN, None)),
+        ({"stdout": "<html>502 Bad Gateway</html>"}, (UNKNOWN, None)),
+        ({"stdout": pod("Running")}, (PRESENT, None)),
+        ({"stdout": pod("Running", deleting=True)}, (PRESENT, None)),
+        ({"stdout": pod("Succeeded")}, (EXITED, 0)),
+        ({"stdout": pod("Succeeded", deleting=True)}, (GONE, 0)),
+    ],
+    ids=["not-found", "generic-404", "unauthorized", "not-json", "running", "running-deleting",
+         "succeeded", "succeeded-deleting"],
+)
+def test_one_pod_answers_as_the_list_does_with_not_found_as_gone(monkeypatch, kwargs, expected):
+    fake_run(monkeypatch, **kwargs)
+
+    assert K8sBackend().look(HANDLE) == expected
+
+
+class LookBackend:
+    """A backend that answers ``look`` for every workload with one scripted answer."""
+
+    name = "k8s"
+
+    def __init__(self, answer: tuple[str, Optional[int]]) -> None:
+        self.answer = answer
+
+    def start(self, workload_id, runnable, env, resources=None):
+        return WorkloadHandle(id=workload_id, impl=f"pod-{workload_id}")
+
+    def look(self, h):
+        return self.answer
+
+    def exit_code(self, h):
+        raise AssertionError("get() reads look() when the backend has one")
+
+    def terminate(self, h):
+        pass
+
+    def kill(self, h):
+        pass
+
+    def cleanup(self, h):
+        pass
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ((GONE, None), (RuntimeState.stopped, None, StopReason.lost)),
+        ((GONE, 0), (RuntimeState.stopped, 0, StopReason.lost)),
+        ((EXITED, 0), (RuntimeState.stopped, 0, StopReason.completed)),
+        ((EXITED, 1), (RuntimeState.stopped, 1, StopReason.failed)),
+        ((PRESENT, None), (RuntimeState.running, None, None)),
+        ((UNKNOWN, None), (RuntimeState.running, None, None)),
+    ],
+    ids=["gone", "gone-after-exit-0", "exited-0", "exited-1", "present", "unknown"],
+)
+def test_a_read_reports_a_pod_taken_away_as_lost_and_a_finished_one_by_its_code(answer, expected):
+    events: list = []
+    rt = Runtime(backend=LookBackend(answer), profiles={"bot": Runnable(image="img")},
+                 on_event=events.append, grace_sec=0.1)
+    rt.create(WorkloadSpec(workloadId="w1", profile="bot", env={}))
+
+    status = rt.get("w1")
+
+    assert (status.state, status.exitCode, status.stopReason) == expected
+
+
 # ── reap_missing ─────────────────────────────────────────────────────────────
 
 
@@ -311,7 +394,7 @@ def running(backend, *workload_ids: str) -> tuple[Runtime, list]:
     return rt, events
 
 
-def test_a_pod_gone_twice_in_a_row_is_stopped_as_a_vanished_pod_is():
+def test_a_pod_gone_twice_in_a_row_is_stopped_as_lost():
     rt, events = running(FakeBackend({"w1": [GONE, GONE]}), "w1")
 
     rt.reap_missing()
@@ -322,12 +405,11 @@ def test_a_pod_gone_twice_in_a_row_is_stopped_as_a_vanished_pod_is():
 
     status = rt.store.get("w1").status
     assert status.state is RuntimeState.stopped
-    # What get() writes and emits for a Pod it can no longer find: exit 0, completed. meeting-api's
-    # handling of that event (failed / requested / join_failure before joining) stays as it is.
-    assert (status.exitCode, status.stopReason) == (0, StopReason.completed)
+    # No exit code to report, and never a clean exit: meeting-api fails an active meeting on `lost`.
+    assert (status.exitCode, status.stopReason) == (None, StopReason.lost)
     (event,) = events
     assert (event.workloadId, event.state, event.exitCode, event.stopReason) == (
-        "w1", RuntimeState.stopped, 0, StopReason.completed)
+        "w1", RuntimeState.stopped, None, StopReason.lost)
     assert stats == {"seen": 1, "reaped": 1, "unknown": 0, "errors": 0, "reaped_ids": ["w1"]}
 
 
@@ -413,7 +495,8 @@ def test_every_running_workload_is_judged_from_one_look_per_pass():
 
     assert backend.passes == 2
     assert first["seen"] == 3
-    assert sorted((e.workloadId, e.exitCode) for e in events) == [("w1", 0), ("w3", 1)]
+    assert sorted((e.workloadId, e.stopReason) for e in events) == [
+        ("w1", StopReason.lost), ("w3", StopReason.failed)]
 
 
 def test_a_workload_stopped_between_the_lookup_and_the_reap_is_left_to_its_stop():
@@ -480,21 +563,22 @@ def test_a_pod_that_went_while_the_runtime_was_down_is_still_reaped():
     rt.reap_missing()
     stats = rt.reap_missing()
 
-    assert [(e.workloadId, e.state, e.exitCode) for e in events] == [("w1", RuntimeState.stopped, 0)]
+    assert [(e.workloadId, e.state, e.stopReason) for e in events] == [
+        ("w1", RuntimeState.stopped, StopReason.lost)]
     assert stats["reaped_ids"] == ["w1"]
 
 
 def test_one_workload_that_cannot_be_reaped_does_not_stop_the_others():
     backend = FakeBackend({"w1": [GONE], "w2": [GONE]})
     rt, events = running(backend, "w1", "w2")
-    real_mark = rt._mark_exited  # noqa: SLF001
+    real_mark = rt._mark_lost  # noqa: SLF001
 
     def mark(workload_id, code):
         if workload_id == "w1":
             raise RuntimeError("redis went away")
         return real_mark(workload_id, code)
 
-    rt._mark_exited = mark  # noqa: SLF001
+    rt._mark_lost = mark  # noqa: SLF001
     rt.reap_missing()
 
     stats = rt.reap_missing()

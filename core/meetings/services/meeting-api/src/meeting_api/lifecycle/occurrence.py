@@ -38,7 +38,9 @@ The retry set is DERIVED from the sealed taxonomy already in ``retry.py`` (TRANS
 Every other reason is SERVED: the host rejected us (``awaiting_admission_rejected``), the profile is
 signed out (``auth_session_missing``), the request was malformed (``validation_error``), or the
 reason belongs to the active phase at all (``evicted``, ``left_alone``, ``startup_alone``,
-``max_bot_time_exceeded``) — in which case the bot was in the room whatever the stage says.
+``max_bot_time_exceeded``, ``terminated``) — in which case the bot was in the room whatever the stage
+says. ``workload_lost`` is transient in ``retry.py`` but is only ever written at stage ``active``, so
+rule 2 serves it: the occurrence is not re-dispatched, and a rejoin is the caller's decision.
 """
 from __future__ import annotations
 

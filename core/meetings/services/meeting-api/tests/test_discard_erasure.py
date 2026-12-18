@@ -82,8 +82,6 @@ async def _app(redis_c):
 def _end(client, store, terminal: dict) -> None:
     for event in (JOINING, ACTIVE):
         assert client.post("/bots/internal/callback/lifecycle", json=event).status_code == 200
-    # In production the meeting repo and the transcript store are one database row.
-    store._meetings[1]["status"] = "completed"
     assert client.post("/bots/internal/callback/lifecycle", json=terminal).status_code == 200
 
 
