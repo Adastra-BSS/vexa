@@ -30,6 +30,7 @@ from fastapi.testclient import TestClient
 
 from meeting_api import create_app
 from meeting_api.bot_spawn.fakes import InMemoryMeetingRepo
+from meeting_api.lifecycle.occurrence import Disposition, disposition
 from meeting_api.lifecycle.machine import (
     BotStatus,
     LifecycleSink,
@@ -328,6 +329,77 @@ def test_illegal_local_edge_refreshes_newer_db_state_from_another_replica():
     )
     assert response.status_code == 200, response.text
     assert response.json()["meeting_status"] == "completed"
+
+
+def _split_across_replicas(terminal: dict) -> dict:
+    """Meeting 50's shape: replica A sees `joining`, replica B sees `awaiting_admission` and
+    `active`, and the bot's terminal lands back on A. Returns the meeting row."""
+    repo = InMemoryMeetingRepo()
+    meeting = _seed(repo, status="requested")
+    replica_a = TestClient(create_app(meeting_repo=repo))
+    replica_b = TestClient(create_app(meeting_repo=repo))
+    assert _post(replica_a, connection_id="sess-uid", status="joining").status_code == 200
+    assert _post(replica_b, connection_id="sess-uid", status="awaiting_admission").status_code == 200
+    assert _post(replica_b, connection_id="sess-uid", status="active").status_code == 200
+    response = _post(replica_a, connection_id="sess-uid", **terminal)
+    assert response.status_code == 200, response.text
+    return repo._meetings[meeting["id"]]
+
+
+def _trail(row: dict) -> list:
+    return [entry["to"] for entry in row["data"]["status_transition"]]
+
+
+@pytest.mark.parametrize("terminal", [
+    {"status": "completed", "completion_reason": "terminated", "exit_code": 0},
+    {"status": "failed", "completion_reason": "join_failure", "exit_code": 1},
+], ids=["terminated", "join_failure"])
+def test_terminal_on_stale_replica_takes_the_stage_the_meeting_reached(terminal):
+    """The terminal is judged from the furthest status any replica persisted: the bot was admitted,
+    so it failed `active`, the trail keeps every hop, and the occurrence reads as served."""
+    row = _split_across_replicas(terminal)
+    assert row["status"] == "failed"
+    assert row["data"]["failure_stage"] == "active"
+    assert _trail(row) == ["joining", "awaiting_admission", "active", "failed"]
+    assert disposition(row) is Disposition.SERVED
+
+
+def test_terminal_another_replica_persisted_is_not_overwritten():
+    """Terminal is terminal across replicas: once B wrote `completed`, a different terminal on the
+    stale replica A is refused, and the same terminal replayed there is an idempotent no-op."""
+    repo = InMemoryMeetingRepo()
+    meeting = _seed(repo, status="requested")
+    replica_a = TestClient(create_app(meeting_repo=repo))
+    replica_b = TestClient(create_app(meeting_repo=repo))
+    assert _post(replica_a, connection_id="sess-uid", status="joining").status_code == 200
+    assert _post(replica_b, connection_id="sess-uid", status="active").status_code == 200
+    assert _post(replica_b, connection_id="sess-uid", status="completed",
+                 completion_reason="left_alone", exit_code=0).status_code == 200
+
+    other = _post(replica_a, connection_id="sess-uid", status="failed",
+                  completion_reason="join_failure", exit_code=1)
+    assert other.status_code == 409, other.text
+    replay = _post(replica_a, connection_id="sess-uid", status="completed",
+                   completion_reason="left_alone", exit_code=0)
+    assert replay.status_code == 200, replay.text
+    row = repo._meetings[meeting["id"]]
+    assert row["status"] == "completed"
+    assert row["data"]["completion_reason"] == "left_alone"
+
+
+def test_terminal_on_current_replica_keeps_its_own_trail():
+    """Negative control: every callback on one replica reads the same as before."""
+    repo = InMemoryMeetingRepo()
+    meeting = _seed(repo, status="requested")
+    client = TestClient(create_app(meeting_repo=repo))
+    for status in ("joining", "awaiting_admission", "active"):
+        assert _post(client, connection_id="sess-uid", status=status).status_code == 200
+    response = _post(client, connection_id="sess-uid", status="completed",
+                     completion_reason="terminated", exit_code=0)
+    assert response.status_code == 200, response.text
+    row = repo._meetings[meeting["id"]]
+    assert row["data"]["failure_stage"] == "active"
+    assert _trail(row) == ["joining", "awaiting_admission", "active", "failed"]
 
 
 # ╔══════════════════════════════════════════════════════════════════════════════════════════════╗

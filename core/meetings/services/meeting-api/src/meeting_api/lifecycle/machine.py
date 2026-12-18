@@ -177,6 +177,18 @@ LEGAL_TRANSITIONS: Dict[Optional[BotStatus], frozenset[BotStatus]] = {
 
 _TERMINAL = frozenset({BotStatus.COMPLETED, BotStatus.FAILED})
 
+# How far along the lifecycle a status is. Every legal edge moves strictly forward, so of two
+# replicas' views of one meeting the one with the higher rank has seen more of it.
+_PROGRESS: Dict[Optional[BotStatus], int] = {
+    None: 0,
+    BotStatus.JOINING: 1,
+    BotStatus.AWAITING_ADMISSION: 2,
+    BotStatus.NEEDS_HELP: 3,
+    BotStatus.ACTIVE: 4,
+    BotStatus.COMPLETED: 5,
+    BotStatus.FAILED: 5,
+}
+
 # The persisted (DB) meeting status string → the in-memory FSM BotStatus, used to REHYDRATE a
 # record after a meeting-api restart (LIFECYCLE-409 fix). The DB carries the SERVER-SIDE meeting
 # status, a superset of the bot's domain `BotStatus`: `requested`/`stopping` are not bot states.
@@ -385,6 +397,7 @@ class MeetingStore:
         persisted_data: Optional[Dict[str, Any]] = None,
         *,
         replace_stale: bool = False,
+        advance: bool = False,
     ) -> MeetingRecord:
         """Seed (or reconcile) the in-memory record from the DB's CURRENT meeting status.
 
@@ -396,6 +409,9 @@ class MeetingStore:
         Ordinarily this seeds only an empty record, so a lagging DB read cannot regress live local
         state. ``replace_stale`` is reserved for the HTTP adapter after a local transition was proven
         illegal; there the durable row may represent progress committed by another API replica.
+        ``advance`` takes the durable row only when it is further along than the local record: the
+        terminal edge then reads the stage the meeting reached and the trail every replica wrote, and
+        a lagging read still cannot move the record back.
         """
         rec = self.get_or_create(connection_id)
         # The user's stop intent is carried ALWAYS, outside the status guard, and only ever raised:
@@ -406,8 +422,9 @@ class MeetingStore:
         # terminal was written with the bot's own `join_failure`.
         if isinstance(persisted_data, dict) and persisted_data.get("stop_requested"):
             rec.stop_requested = True
-        if rec.status is None or replace_stale:
-            seeded = bot_status_from_persisted(persisted_status)
+        seeded = bot_status_from_persisted(persisted_status)
+        ahead = advance and _PROGRESS[seeded] > _PROGRESS[rec.status]
+        if rec.status is None or replace_stale or ahead:
             if seeded is not None:
                 rec.status = seeded
             if isinstance(persisted_data, dict):
