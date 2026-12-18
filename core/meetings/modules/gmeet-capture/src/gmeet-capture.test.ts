@@ -6,6 +6,7 @@
  */
 import { pickBoundName } from "./gmeet-capture-v1.js";
 import { GmeetChannelBinder } from "./gmeet-channel-binder.js";
+import { summarizeMediaElements } from "./gmeet-capture.js";
 
 let failed = 0;
 const check = (name: string, cond: boolean) => { console.log(`  ${cond ? "✅" : "❌"} ${name}`); if (!cond) failed++; };
@@ -29,6 +30,18 @@ const b2 = new GmeetChannelBinder({ minScore: 2.5 });
 b2.recordGlow("Zoe", false, 0);
 b2.nameForChannel(7, 0, 0.5);                             // a single loud frame → score 1 < minScore
 check("below the confidence floor → UNKNOWN (leak-free, never a guess)", b2.nameForChannel(7, 10, 0) === undefined);
+
+// summarizeMediaElements - what the page holds when no stream could be tapped, as one log line.
+check("an empty page says so", summarizeMediaElements([]) === "no audio or video elements on the page");
+check(
+  "each way an element can fail the tap is counted",
+  summarizeMediaElements([
+    { tag: "audio", paused: true, hasStream: true, audioTracks: 1, liveAudioTracks: 1, mutedAudioTracks: 1 },
+    { tag: "audio", paused: false, hasStream: true, audioTracks: 1, liveAudioTracks: 1, mutedAudioTracks: 0 },
+    { tag: "audio", paused: false, hasStream: false, audioTracks: 0, liveAudioTracks: 0, mutedAudioTracks: 0 },
+    { tag: "video", paused: false, hasStream: true, audioTracks: 0, liveAudioTracks: 0, mutedAudioTracks: 0 },
+  ]) === "3 audio + 1 video element(s): 1 paused, 3 with a stream, 2 with an audio track (2 live, 1 muted), 1 tappable",
+);
 
 if (failed) { console.error(`\n❌ gmeet-capture: ${failed} checks FAILED.`); process.exit(1); }
 console.log(`\n✅ gmeet-capture: pure cores pass — honest glow binding + energy↔glow channel correlation. (DOM capture is live-validated.)`);

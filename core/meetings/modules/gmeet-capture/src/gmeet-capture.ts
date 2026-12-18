@@ -35,6 +35,34 @@ export interface GmeetCapture {
   streamCount(): number;
 }
 
+/** What one <audio>/<video> element holds, as far as the tap cares. */
+export interface MediaElementFacts {
+  tag: 'audio' | 'video';
+  paused: boolean;
+  hasStream: boolean;
+  audioTracks: number;
+  liveAudioTracks: number;
+  mutedAudioTracks: number;
+}
+
+/**
+ * One log line saying what the page holds when no stream could be tapped. The tap takes an
+ * element that is playing and whose stream has an audio track; a meeting can be silent to the bot
+ * because Meet rendered no elements, because they are paused, or because their streams carry no
+ * audio, and a bare stream count of zero cannot tell those three apart.
+ */
+export function summarizeMediaElements(elements: MediaElementFacts[]): string {
+  if (elements.length === 0) return 'no audio or video elements on the page';
+  const count = (pick: (e: MediaElementFacts) => boolean | number) => elements.filter((e) => !!pick(e)).length;
+  const sum = (pick: (e: MediaElementFacts) => number) => elements.reduce((total, e) => total + pick(e), 0);
+  return (
+    `${count((e) => e.tag === 'audio')} audio + ${count((e) => e.tag === 'video')} video element(s): ` +
+    `${count((e) => e.paused)} paused, ${count((e) => e.hasStream)} with a stream, ` +
+    `${count((e) => e.audioTracks)} with an audio track (${sum((e) => e.liveAudioTracks)} live, ${sum((e) => e.mutedAudioTracks)} muted), ` +
+    `${count((e) => !e.paused && e.audioTracks > 0)} tappable`
+  );
+}
+
 export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
   const log = opts.log || (() => { /* silent */ });
   const SR = opts.targetSampleRate ?? 16000;
@@ -55,6 +83,29 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
       el.srcObject instanceof MediaStream &&
       el.srcObject.getAudioTracks().length > 0
     ) as HTMLMediaElement[];
+  }
+
+  function mediaElementFacts(): MediaElementFacts[] {
+    return Array.from(document.querySelectorAll('audio, video')).map((el: any) => {
+      const tracks: MediaStreamTrack[] = el.srcObject instanceof MediaStream ? el.srcObject.getAudioTracks() : [];
+      return {
+        tag: el.tagName === 'AUDIO' ? 'audio' : 'video',
+        paused: !!el.paused,
+        hasStream: el.srcObject instanceof MediaStream,
+        audioTracks: tracks.length,
+        liveAudioTracks: tracks.filter((t) => t.readyState === 'live').length,
+        mutedAudioTracks: tracks.filter((t) => t.muted).length,
+      };
+    });
+  }
+
+  // Said at the start and on the first few rescans that still have nothing: enough to see whether
+  // the page changes, without a line every 15 s for a meeting that is simply empty.
+  let emptyReports = 4;
+  function reportIfNothingTapped(when: string): void {
+    if (connectedStreamIds.size > 0 || emptyReports <= 0) return;
+    emptyReports--;
+    try { log(`no stream to tap ${when}: ${summarizeMediaElements(mediaElementFacts())}`); } catch { /* diagnostic only */ }
   }
 
   function connectElement(el: HTMLMediaElement, index: number): boolean {
@@ -122,9 +173,11 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
             if (connectElement(el, nextIndex)) nextIndex++;
           }
         }
+        reportIfNothingTapped('on rescan');
       }, RESCAN);
 
       log(`capture started with ${connectedStreamIds.size} stream(s)`);
+      reportIfNothingTapped('at start');
     },
 
     stop(): void {
