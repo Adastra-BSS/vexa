@@ -38,7 +38,7 @@ import {
 } from '@vexa/remote-browser';
 import { getJoinBrowserArgs } from '@vexa/join';
 import type { RecordingMasterFormat } from '@vexa/recording';
-import { isMixedLanePlatform, mirrorsRemoteAudio, type Invocation } from './config.js';
+import { isMixedLanePlatform, mirrorsRemoteAudio, probesMediaPath, type Invocation } from './config.js';
 import type { BotPipeline } from './pipeline.js';
 import type { BotRecordingSink } from './recording.js';
 import type { TelemetrySink } from './ports.js';
@@ -683,7 +683,11 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
   // in WASM, and logs nothing when that works. The frame line says whether this page has
   // SharedArrayBuffer at all, which that decoder needs. Installed before the remote-audio hook so
   // the hook wraps this proxy, not the other way round. Capped so a long call cannot flood stdout.
-  if (inv.platform === 'teams') await context.addInitScript(`(() => {
+  // Teams has a render tap that names every worklet node it sees; a platform without one gets
+  // the names of what could be decoding and playing the audio instead (worklet nodes, WebCodecs
+  // decoders, generated tracks) from this probe.
+  const namesAudioSinks = inv.platform !== 'teams';
+  if (probesMediaPath(inv.platform)) await context.addInitScript(`(() => {
     if (window.__vexaMediaPathProbe) return;
     window.__vexaMediaPathProbe = true;
     var left = 60;
@@ -726,6 +730,19 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
         r.then(function () { say('audioworklet ok ' + u); }, function (e) { say('audioworklet failed ' + u + ' ' + e); });
         return r;
       };
+    }
+    if (${namesAudioSinks}) {
+      var named = function (n, describe) {
+        if (typeof window[n] !== 'function') return;
+        window[n] = new Proxy(window[n], { construct: function (t, a, nt) {
+          var made = Reflect.construct(t, a, nt);
+          try { say(describe(a, made)); } catch (e) {}
+          return made;
+        } });
+      };
+      named('AudioWorkletNode', function (a, node) { return 'worklet-node ' + String(a && a[1]) + ' inputs=' + node.numberOfInputs + ' outputs=' + node.numberOfOutputs; });
+      named('AudioDecoder', function () { return 'audio-decoder built'; });
+      named('MediaStreamTrackGenerator', function (a) { return 'track-generator kind=' + String(a && a[0] && a[0].kind); });
     }
   })();`).catch(() => { /* never fatal at launch */ });
 

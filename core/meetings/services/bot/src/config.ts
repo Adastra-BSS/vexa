@@ -47,6 +47,14 @@ export function mirrorsRemoteAudio(p: Platform | string): boolean {
   return isMixedLanePlatform(p) || p === 'google_meet';
 }
 
+/** Platforms whose page is asked which media path it chose (the `media-path` probe). A page can
+ *  pull the encoded audio off its receivers and decode it itself, which leaves every track the bot
+ *  taps digitally silent while packets keep arriving: Teams' newer stack does, and a Meet bot
+ *  showed the same numbers (2026-12-18: packets received, no samples decoded). */
+export function probesMediaPath(p: Platform | string): boolean {
+  return p === 'teams' || p === 'google_meet';
+}
+
 export interface AutomaticLeave {
   waitingRoomTimeout?: number;
   noOneJoinedTimeout?: number;

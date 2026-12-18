@@ -10,7 +10,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseInvocation, loadInvocation, InvocationError, speakerStreamConfigFromEnv, isMixedLanePlatform, mirrorsRemoteAudio } from './config.js';
+import { parseInvocation, loadInvocation, InvocationError, speakerStreamConfigFromEnv, isMixedLanePlatform, mirrorsRemoteAudio, probesMediaPath } from './config.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const GOLDEN_DIR = join(HERE, '..', '..', '..', 'contracts', 'invocation.v1', 'golden');
@@ -77,6 +77,10 @@ if (failed) { console.error(`\n❌ config (L1/L2): ${failed} check(s) FAILED.`);
   check('google meet mirrors remote audio too', mirrorsRemoteAudio('google_meet'));
   check('google meet still rides the per-channel lane', !isMixedLanePlatform('google_meet'));
   check('an unknown platform mirrors nothing', !mirrorsRemoteAudio('webex'));
+  // The probe that showed Teams decoding audio outside its tracks reads Meet too: a Meet bot
+  // received audio packets and decoded none of them into the tracks it taps (2026-12-18).
+  check('teams and google meet report their media path', probesMediaPath('teams') && probesMediaPath('google_meet'));
+  check('zoom and jitsi do not report a media path', !probesMediaPath('zoom') && !probesMediaPath('jitsi'));
 }
 
 console.log('\n✅ config (L1/L2): the goldens parse, the env helper round-trips, and off-contract input fails fast (ajv ≡ invocation.v1).');
