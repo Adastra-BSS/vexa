@@ -945,6 +945,8 @@ def test_continuous_untracked_past_window_escalates_once_with_evidence():
     data = repo._meetings[m["id"]]["data"]
     trail = data.get("status_transition", [])
     assert any("presumed lost" in (t.get("reason") or "") for t in trail), trail
+    # It was in the meeting: the capture was cut off, not completed - and a rejoin stays possible.
+    assert (data.get("failure_stage"), data.get("completion_reason")) == ("active", "workload_lost")
 
     # Exactly once: the terminal row is no longer listed — the loop has converged.
     assert _run_general_sweep_esc(client, repo, runtime, tracker, untracked_grace=0.0) == 0

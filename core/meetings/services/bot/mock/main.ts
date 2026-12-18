@@ -120,7 +120,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   const orchestrator = createOrchestrator(inv, { lifecycle, join, pipeline, acts, aloneness });
   stopRef = orchestrator.stop;
 
-  const onSignal = () => orchestrator.stop('stopped');
+  const onSignal = () => orchestrator.stop('terminated');
   process.once('SIGTERM', onSignal);
   process.once('SIGINT', onSignal);
   try {

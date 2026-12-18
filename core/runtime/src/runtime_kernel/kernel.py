@@ -244,6 +244,16 @@ class Runtime:
         )
         # reflect a workload that exited on its own (only observable while we hold a live handle)
         if status.state == RuntimeState.running and handle is not None:
+            look = getattr(self.backend, "look", None)
+            if look is not None:
+                answer, code = look(handle)
+                if answer == GONE:
+                    self._mark_lost(workload_id, code)
+                    return self._record(workload_id).status
+                if answer == EXITED and code is not None:
+                    self._mark_exited(workload_id, code)
+                    return self._record(workload_id).status
+                return status
             code = self.backend.exit_code(handle)
             if code is not None:
                 self._mark_exited(workload_id, code)
@@ -251,7 +261,18 @@ class Runtime:
         return status
 
     def _mark_exited(self, workload_id: str, code: int) -> bool:
-        """Record a workload that left the substrate on its own, and say so - unless something else
+        """Record a workload that finished on its own: completed on exit 0, failed otherwise."""
+        reason = StopReason.completed if code == 0 else StopReason.failed
+        return self._mark_stopped(workload_id, code, reason)
+
+    def _mark_lost(self, workload_id: str, code: Optional[int]) -> bool:
+        """Record a workload the substrate took away - its Pod deleted or vanished while it was
+        running, outside ``stop()``. ``lost`` is never a clean exit, whatever the Pod's exit code:
+        a bot SIGTERMed by an eviction exits 0 after leaving the meeting it was still recording."""
+        return self._mark_stopped(workload_id, code, StopReason.lost)
+
+    def _mark_stopped(self, workload_id: str, code: Optional[int], reason: StopReason) -> bool:
+        """Record a workload that left ``running`` without a stop, and say so - unless something else
         moved it off ``running`` while its Pod was being looked at: a stop or destroy in flight owns
         its own ending, and a read or the pod watch that got there first has already said it.
         Returns whether this call made the transition."""
@@ -263,10 +284,10 @@ class Runtime:
             status.state = RuntimeState.stopped
             status.exitCode = code
             status.stoppedAt = _now()
-            status.stopReason = StopReason.completed if code == 0 else StopReason.failed
+            status.stopReason = reason
             self._persist(record.spec, status)
             self._gone_looks.pop(workload_id, None)
-        self._emit(workload_id, RuntimeState.stopped, exitCode=code, stopReason=status.stopReason)
+        self._emit(workload_id, RuntimeState.stopped, exitCode=code, stopReason=reason)
         return True
 
     def list(self) -> list[WorkloadStatus]:
@@ -283,7 +304,7 @@ class Runtime:
         look is GONE. EXITED is recorded and emitted at once with the workload's own exit code, as
         ``get()`` records it: a finished phase never changes back. GONE is recorded only after
         ``GONE_LOOKS_TO_REAP`` GONE answers in a row, as ``get()`` records a Pod it cannot find:
-        stopped, exit 0, completed. UNKNOWN (a look that could not be read, so every workload's, or
+        stopped, ``lost``. UNKNOWN (a look that could not be read, so every workload's, or
         an exit code that could not be read) and PRESENT start the GONE count again, so an API server
         or RBAC outage never stops anything. Each workload is handled on its own: one that cannot be
         written is counted in ``errors`` and the rest go on. Backends without ``presences`` are
@@ -330,7 +351,7 @@ class Runtime:
         self._gone_looks[workload_id] = looks
         if looks < GONE_LOOKS_TO_REAP:
             return False
-        return self._mark_exited(workload_id, 0)
+        return self._mark_lost(workload_id, code)
 
     def stop(self, workload_id: str, reason: StopReason = StopReason.stopped) -> WorkloadStatus:
         # Off `running` before the Pod is deleted, so the pod watch never takes the deletion this

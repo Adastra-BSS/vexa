@@ -9,7 +9,7 @@ import os
 import subprocess
 from typing import Optional
 
-from .backend import EXITED, GONE, PRESENT, WorkloadHandle
+from .backend import EXITED, GONE, PRESENT, UNKNOWN, WorkloadHandle
 from .mounts import k8s_volume_mounts
 from .profiles import Runnable
 
@@ -120,6 +120,25 @@ def _finished_exit_code(status: dict) -> Optional[int]:
         if term and "exitCode" in term:
             return int(term["exitCode"])
     return 1
+
+
+def _presence(pod: dict) -> tuple[str, Optional[int]]:
+    """What one Pod object says about its workload, with the exit code when it has finished.
+
+    A Pod that finished on its own is EXITED. A Pod carrying a deletionTimestamp was deleted, and
+    the runtime deletes only workloads it has already moved off ``running``, so a deleted Pod of a
+    running workload was taken by something else - an eviction, a drain, an operator, a node going -
+    and is GONE: finished (with its exit code) or never started. A Pod that started and is being
+    deleted is PRESENT: it is still leaving the meeting, and reports itself when it finishes."""
+    meta = pod.get("metadata") or {}
+    status = pod.get("status") or {}
+    deleting = bool(meta.get("deletionTimestamp"))
+    code = _finished_exit_code(status)
+    if code is not None:
+        return (GONE if deleting else EXITED), code
+    if deleting and status.get("phase") == "Pending":
+        return GONE, None
+    return PRESENT, None
 
 
 def _stop_grace_sec() -> int:
@@ -318,11 +337,8 @@ class K8sBackend:
         """One look at every workload Pod this backend spawned, in a single labelled list: the
         answer and exit code for each workload id that has a Pod.
 
-        EXITED is a Pod that finished (Succeeded or Failed), with its own exit code: it stays on the
-        cluster until its node goes. GONE is a Pod that never started and is being deleted - it will
-        never run, and on a node that has lost the API server its deletion may never finish. A Pod
-        that started and is being deleted is PRESENT: it is still leaving the meeting. A workload with
-        no Pod in the list is absent from the answer. None when the list could not be read - a
+        Each Pod answers as ``_presence`` reads it. A workload with no Pod in the list is absent
+        from the answer. None when the list could not be read - a
         timeout, an auth or RBAC refusal, an unreachable API server, a body that is not JSON - so a
         failed look never reads as every Pod being gone."""
         r = _kubectl("get", "pods", "-l", f"{MANAGED_LABEL}=true", "-o", "json", *self._ns_args(), check=False)
@@ -339,34 +355,35 @@ class K8sBackend:
         for pod in items:
             if not isinstance(pod, dict):
                 continue
-            meta = pod.get("metadata") or {}
-            workload_id = (meta.get("labels") or {}).get(WORKLOAD_ID_LABEL)
+            workload_id = ((pod.get("metadata") or {}).get("labels") or {}).get(WORKLOAD_ID_LABEL)
             if not workload_id:
                 continue
-            status = pod.get("status") or {}
-            code = _finished_exit_code(status)
-            if code is not None:
-                looks[workload_id] = (EXITED, code)
-            elif meta.get("deletionTimestamp") and status.get("phase") == "Pending":
-                looks[workload_id] = (GONE, None)
-            else:
-                looks[workload_id] = (PRESENT, None)
+            looks[workload_id] = _presence(pod)
         return looks
 
-    def exit_code(self, h: WorkloadHandle) -> Optional[int]:
+    def look(self, h: WorkloadHandle) -> tuple[str, Optional[int]]:
+        """One workload's Pod, answered as ``presences`` answers it, with NotFound as GONE. Any other
+        failed lookup is UNKNOWN: read as an exit, it would end a bot that is still in its meeting."""
         r = _kubectl("get", "pod", h._impl, "-o", "json", *self._ns_args(), check=False)  # type: ignore[attr-defined]
         if r.returncode != 0:
-            # Only NotFound means the Pod is gone. Any other failed lookup leaves it running as far
-            # as anyone can tell: read as an exit, it would complete a bot still in its meeting.
-            return 0 if _pod_not_found(r, h._impl) else None  # type: ignore[attr-defined]
+            return (GONE, None) if _pod_not_found(r, h._impl) else (UNKNOWN, None)  # type: ignore[attr-defined]
         try:
             pod = json.loads(r.stdout)
         except (json.JSONDecodeError, TypeError):
-            return None
-        status = pod.get("status") if isinstance(pod, dict) else None
-        if not isinstance(status, dict):
-            return None
-        return _finished_exit_code(status)
+            return UNKNOWN, None
+        if not isinstance(pod, dict) or not isinstance(pod.get("status"), dict):
+            return UNKNOWN, None
+        return _presence(pod)
+
+    def exit_code(self, h: WorkloadHandle) -> Optional[int]:
+        """None while the Pod runs or cannot be read. A Pod that is gone has stopped running: its own
+        exit code when it finished, else 0. ``stop()`` waits on this for the deletion it made."""
+        answer, code = self.look(h)
+        if answer == EXITED:
+            return code
+        if answer == GONE:
+            return 0 if code is None else code
+        return None
 
     def terminate(self, h: WorkloadHandle) -> None:      # graceful: SIGTERM + grace, then SIGKILL
         _kubectl("delete", "pod", h._impl, f"--grace-period={_stop_grace_sec()}", "--wait=false",

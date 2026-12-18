@@ -37,7 +37,9 @@ running → stopped directly when the workload exits on its own (reason=complete
 - **stopped** — process gone; carries `exitCode` + `stopReason`.
 - **destroyed** — resources reclaimed (terminal).
 
-`stopReason`: `completed · stopped · idle_timeout · failed · oom · start_failed · max_lifetime`.
+`stopReason`: `completed · stopped · idle_timeout · failed · oom · start_failed · max_lifetime · lost`.
+`lost` is a workload the substrate took away while it was running, outside `stop()` (an eviction,
+a drain, a delete, a node going) - never a clean exit, whatever its exit code.
 
 > Two channels, kept separate. **runtime.v1** carries the *container* lifecycle (starting→…→destroyed).
 > The workload's *domain* status (the bot's join→active→completed) is a **separate** contract

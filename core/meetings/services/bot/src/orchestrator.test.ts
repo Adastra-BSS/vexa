@@ -383,6 +383,17 @@ async function main(): Promise<void> {
       res.status === 'completed' && last(lc.events).completion_reason === 'stopped');
   }
 
+  // ── a signal ends the active phase as completed(terminated); a `leave` act still ends it stopped ──
+  {
+    const lc = recordingSink();
+    const o = createOrchestrator(inv(), { lifecycle: lc, join: mockJoin('admitted'), pipeline: noopPipeline(), acts: noopActs(), aloneness: noopAloneness() });
+    const runP = o.run();
+    setTimeout(() => o.stop('terminated'), 5);
+    const res = await runP;
+    check('stop("terminated"): completed(terminated), exit 0',
+      res.status === 'completed' && res.exitCode === 0 && last(lc.events).completion_reason === 'terminated');
+  }
+
   // ── REGRESSION: fire-and-forget driver reports stay ORDERED through a slow sink (no reorder) ──
   {
     const events: LifecycleEvent[] = [];

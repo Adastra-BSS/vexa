@@ -76,6 +76,15 @@ class CompletionReason(str, Enum):
     AUTH_SESSION_MISSING = "auth_session_missing"
     VALIDATION_ERROR = "validation_error"
     MAX_BOT_TIME_EXCEEDED = "max_bot_time_exceeded"
+    # The bot reports `terminated` when a signal ended its active phase. A user stop reaches an
+    # active bot as an acts.v1 `leave`, so a signal is something outside the stop path - an
+    # eviction, a drain, a Pod delete, a runtime limit. Never stored: the FSM turns it into
+    # `stopped` (the user did stop) or `failed` + `workload_lost` (see `external_termination`).
+    TERMINATED = "terminated"
+    # The bot's workload was taken away while it was in the meeting, so the capture was cut off:
+    # a runtime `lost`/`failed`/`oom` with no terminal callback of the bot's own, or a bot that
+    # reported `terminated` with no user stop behind it. Always `failed` at stage `active`.
+    WORKLOAD_LOST = "workload_lost"
 
 
 # The one terminal reason a user stop resolves to, at EVERY stage.
@@ -103,6 +112,18 @@ def dominant_completion_reason(reason: Any, *, stop_requested: bool) -> Any:
     that never looks at the flag.
     """
     return USER_STOP_REASON if stop_requested else reason
+
+
+def external_termination(to: "BotStatus", reason: Any, *, stop_requested: bool) -> bool:
+    """Whether a bot's terminal report is an active bot its substrate ended - a `completed` with
+    `terminated` and no user stop behind it. The run did not finish: the FSM records it as
+    `failed` + `workload_lost`, the same ending the runtime's `lost` drives for a bot that could
+    not report at all."""
+    return (
+        to is BotStatus.COMPLETED
+        and reason == CompletionReason.TERMINATED.value
+        and not stop_requested
+    )
 
 
 class FailureStage(str, Enum):
@@ -492,6 +513,10 @@ class LifecycleSink:
         connection_id = event["connection_id"]
         to = BotStatus(event["status"])
         rec = self.store.get_or_create(connection_id)
+        if external_termination(to, event.get("completion_reason"), stop_requested=rec.stop_requested):
+            to = BotStatus.FAILED
+            event = {**event, "status": to.value,
+                     "completion_reason": CompletionReason.WORKLOAD_LOST.value}
 
         # IDEMPOTENCY (LIFECYCLE-409 fix): a redelivery of the record's CURRENT status is a no-op
         # 200, not a 409. The bot retries its terminal callback up to 3x; a second `completed` after
