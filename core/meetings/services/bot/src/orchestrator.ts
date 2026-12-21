@@ -120,6 +120,10 @@ export const CONTROL_PLANE_UNREACHABLE_EXIT = 3;
  *  no-seal-bump path: existing reason + liberal reason-text, LifecycleEvent additionalProperties:true). */
 export const CONTROL_PLANE_UNREACHABLE = 'control_plane_unreachable';
 
+/** The reason text of a `completed(terminated)` end: the meeting-api builds the meeting's
+ *  `error_details` from it when it records the end as a lost workload. */
+export const TERMINATED_REASON_TEXT = 'a termination signal ended the bot while it was in the meeting';
+
 export interface MeetingResult {
   exitCode: number;
   status: BotStatus;
@@ -414,6 +418,7 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
       ...(aloneRule ? { alone_rule: aloneRule } : {}),
       ...(removalKind ? { removal_kind: removalKind } : {}),
       ...(discarded ? { discarded } : {}),
+      ...(reason === 'terminated' ? { reason: TERMINATED_REASON_TEXT } : {}),
     });
       console.error('[bot] orchestrator: completed emitted + flushed');
     } catch (e) {

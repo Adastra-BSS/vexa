@@ -9,10 +9,13 @@ classification — NB: the PARENT meeting-api has no join-retry; this is NEW con
 modelled on the parent's closest precedent, ``post_meeting.AggregationFailureClass``'s
 transient/permanent split):
 
-  * **TRANSIENT → retry**: ``awaiting_admission_timeout``, ``join_failure`` (network / transient error).
+  * **TRANSIENT → retry**: ``awaiting_admission_timeout``, ``join_failure`` (network / transient error),
+    ``workload_lost`` (the bot's workload was taken away mid-meeting - nothing about the meeting
+    stops a fresh bot from joining).
   * **PERMANENT → no retry → failed**: ``awaiting_admission_rejected``, ``evicted``,
     ``validation_error``, ``max_bot_time_exceeded``, ``auth_session_missing`` (a re-spawn hits the
-    same signed-out profile), and the user terminal ``stopped``.
+    same signed-out profile), the user terminal ``stopped``, and ``terminated`` (never stored: the
+    FSM turns it into ``stopped`` or ``workload_lost``).
 
 Bounded to a few attempts (config, default 3). Each attempt is its OWN ``meeting_session`` (a fresh
 ``connectionId``) — the scheduler fires a ``POST /bots`` re-spawn request for the next attempt.
@@ -38,6 +41,7 @@ _TRANSIENT: frozenset[CompletionReason] = frozenset(
     {
         CompletionReason.AWAITING_ADMISSION_TIMEOUT,
         CompletionReason.JOIN_FAILURE,
+        CompletionReason.WORKLOAD_LOST,
     }
 )
 _PERMANENT: frozenset[CompletionReason] = frozenset(
@@ -50,6 +54,7 @@ _PERMANENT: frozenset[CompletionReason] = frozenset(
         CompletionReason.AUTH_SESSION_MISSING,  # signed-out profile — a re-spawn hits the same dead profile
         CompletionReason.STARTUP_ALONE,  # alone-on-start is a real outcome, not a transient fault
         CompletionReason.LEFT_ALONE,     # a normal completion, not a failure
+        CompletionReason.TERMINATED,     # never stored - the FSM resolves it before the write
     }
 )
 

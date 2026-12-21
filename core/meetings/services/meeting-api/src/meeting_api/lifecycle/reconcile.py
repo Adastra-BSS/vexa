@@ -236,7 +236,9 @@ async def _escalate_untracked_zombie(
         "status": "failed",
         "failure_stage": stage,
         "completion_reason": (
-            _pre_active_completion_reason(status, stop_requested) if pre_active else "left_alone"
+            _pre_active_completion_reason(status, stop_requested)
+            if pre_active
+            else dominant_completion_reason("workload_lost", stop_requested=stop_requested)
         ),
         "reason": reason,
     }
@@ -459,6 +461,10 @@ _PRE_ACTIVE_STATUSES = frozenset({"requested", "joining", "awaiting_admission"})
 # meeting completes (it reached active, so `completed`, not `failed`). See
 # ``synthesize_terminal_for_dead_workload``.
 _WAS_ACTIVE_STATUSES = frozenset({"stopping", "active", "needs_help"})
+# Runtime stop reasons that mean the workload ended without finishing: the substrate took it away
+# (`lost`), it crashed (`failed`), or it ran out of memory (`oom`). For a bot that was live and sent no
+# terminal callback of its own, the capture was cut off.
+_CUT_OFF_STOP_REASONS = frozenset({"lost", "failed", "oom"})
 
 
 def _runtime_event_timestamp(value: Any) -> Optional[str]:
@@ -497,6 +503,7 @@ async def synthesize_terminal_for_dead_workload(
     drive_terminal: Callable[[dict], Awaitable[Any]],
     *,
     event_at: Optional[str] = None,
+    stop_reason: Optional[str] = None,
     log: Any,
 ) -> bool:
     """Consume a runtime-confirmed TERMINAL workload callback (``destroyed``/``exited``/…) as EVIDENCE the
@@ -518,6 +525,9 @@ async def synthesize_terminal_for_dead_workload(
         ``/workloads/{id}`` → 200, runtime posts ``state=destroyed``, but the meeting stayed ``stopping``
         and the stop-reconcile sweep re-DELETEs (now 404) every 15s forever. The confirmed destroy is
         terminal evidence → complete the meeting (it WAS active, so ``completed``), stopping the loop.
+        Unless the runtime's ``stop_reason`` says the workload was cut off (``lost``/``failed``/``oom``)
+        and no stop was asked for: then the capture ended early → ``failed`` at stage ``active`` with
+        ``workload_lost``.
 
     Returns True iff a synthetic terminal was driven. No-op (False) when the state isn't terminal, the
     workload is unknown, or the meeting already reached a terminal status (the bot's own callback already
@@ -550,6 +560,19 @@ async def synthesize_terminal_for_dead_workload(
         }
         if stop_requested:
             body["data"] = {"stop_requested": True}
+    elif (
+        status in _WAS_ACTIVE_STATUSES
+        and status != "stopping"
+        and not stop_requested
+        and stop_reason in _CUT_OFF_STOP_REASONS
+    ):
+        body = {
+            "connection_id": info["session_uid"],
+            "status": "failed",
+            "failure_stage": "active",
+            "completion_reason": "workload_lost",
+            "reason": f"workload {state} ({stop_reason}) while the bot was in the meeting",
+        }
     elif status in _WAS_ACTIVE_STATUSES:
         # It reached the meeting and its workload is now runtime-confirmed gone with no terminal callback
         # of its own — complete it (it WAS active). `completion_reason=stopped` when the stop was in

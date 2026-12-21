@@ -9,7 +9,7 @@
       "enum": ["starting", "running", "stopping", "stopped", "destroyed"]
     },
     "StopReason": {
-      "enum": ["completed", "stopped", "idle_timeout", "failed", "oom", "start_failed", "max_lifetime"]
+      "enum": ["completed", "stopped", "idle_timeout", "failed", "oom", "start_failed", "max_lifetime", "lost"]
     },
     "Backend": { "enum": ["docker", "k8s", "process"] },
     "WorkloadSpec": {

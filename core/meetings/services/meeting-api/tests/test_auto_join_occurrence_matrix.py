@@ -127,6 +127,13 @@ MATRIX: list[Cell] = [
          why="positive evidence of admission with no reason recorded — the stage decides"),
     Cell("failed/left_alone", status="failed", reason="left_alone", stage="active", expect=SERVED,
          why="reconcile's was-active escalation; an active-phase reason means it reached the room"),
+    Cell("failed/workload_lost@active", status="failed", reason="workload_lost", stage="active",
+         expect=SERVED,
+         why="the bot's workload was taken away mid-meeting; it reached the room, so a second bot "
+             "is a rejoin - the caller's decision, never a calendar re-dispatch"),
+    Cell("completed/terminated", status="completed", reason="terminated", expect=SERVED,
+         why="never stored (the FSM resolves it to stopped or workload_lost), but a completed row "
+             "reached the room whatever its reason"),
 
     # ---- USER_STOPPED: the user said no. Final at EVERY stage --------------------------------
     # Founder ruling 2026-08-17: "explicit stop must be stop, evict."

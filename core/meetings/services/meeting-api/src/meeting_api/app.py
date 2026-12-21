@@ -458,17 +458,14 @@ def _mount_lifecycle(
         if connection_id:
             existing = sink.store.get(connection_id)
             # A TERMINAL event also re-reads the row, even for a record this process already
-            # advanced. The user-stop flag is written to the DB by the stop path and NEVER through
-            # this FSM, so an in-process record that has seen `joining` has no way to know a DELETE
-            # landed — and it is exactly at the terminal edge that the difference is written down
-            # (F3, stage rev 193 row 26313: terminal recorded `join_failure` with
-            # `stop_requested=true` on the row). One extra read per meeting, at its last event.
+            # advanced. Two things reach the row without passing through this process's FSM: the
+            # user-stop flag, which the stop path writes straight to the DB (F3, stage rev 193 row
+            # 26313: terminal recorded `join_failure` with `stop_requested=true` on the row), and
+            # the hops another meeting-api replica took. The terminal is where both are written
+            # down, so it is judged from the furthest status either view reached. One extra read
+            # per meeting, at its last event.
             terminal_event = body.get("status") in ("completed", "failed")
-            if (
-                existing is None
-                or existing.status is None
-                or (terminal_event and not existing.stop_requested)
-            ):
+            if existing is None or existing.status is None or terminal_event:
                 try:
                     persisted = await meeting_repo.get_lifecycle_state_by_session(
                         session_uid=connection_id
@@ -482,6 +479,7 @@ def _mount_lifecycle(
                         connection_id,
                         persisted.get("status"),
                         persisted.get("data"),
+                        advance=terminal_event,
                     )
         change = None
         try:
@@ -1008,6 +1006,7 @@ def _mount_lifecycle(
             await synthesize_terminal_for_dead_workload(
                 meeting_repo, workload_id, state, _drive_terminal,
                 event_at=body.get("at"),
+                stop_reason=body.get("stopReason"),
                 log=_logging.getLogger("meeting_api.runtime.callback"),
             )
         except Exception as e:  # noqa: BLE001 — the runtime ACK must never fail on the terminal backstop
