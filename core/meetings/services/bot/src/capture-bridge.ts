@@ -51,6 +51,7 @@ import { loadLogoCameraInitScript } from './logo-camera.js';
 import { loadGoogleSession } from './google-session.js';
 import { videoSendStatsInitScript } from './video-send-stats.js';
 import { audioRecvStatsInitScript } from './audio-recv-stats.js';
+import { meetAudioTapInitScript, RENDERED_STREAMS_KEY } from './meet-audio-tap.js';
 
 /** Float32 PCM → base64 of its little-endian bytes — the EXACT codec wire payload, so a stored
  *  captured-signal.v1 frame round-trips through @vexa/capture-codec (encode→decode→same PCM). */
@@ -837,6 +838,13 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
     })();`).catch(() => { /* never fatal at launch */ });
   }
 
+  // Meet can play a call through an AudioWorklet of its own, with silent tracks and no media
+  // element (see meet-audio-tap.ts). Its outputs are tapped into the registry the recording mix
+  // reads, and the per-channel capture is pointed at the same registry below.
+  if (inv.platform === 'google_meet') {
+    await context.addInitScript(meetAudioTapInitScript()).catch(() => { /* never fatal at launch */ });
+  }
+
   // Zoom/Teams expose NO per-participant <audio> in the DOM — install the WebRTC hook so each
   // remote audio track is mirrored into a hidden <audio> element (→ __vexaCapturedRemoteAudioStreams)
   // the mixed lane combines. Jitsi rides the same hook: its remote audio also arrives as WebRTC
@@ -1005,7 +1013,7 @@ export async function startCaptureBridge(
   // ── Start the page-side capture (VexaBrowserUtils preferred; production inline fallback). ──
   // The body of this callback runs IN THE BROWSER (Playwright serializes it); DOM globals are
   // reached via globalThis (this file type-checks against the Node lib — no DOM types here).
-  await page.evaluate(async ({ isMixed, isJitsi, isTeams, isZoom, botName, mainAudioGraceMs, mainAudioSilenceMs, mainAudioEnergyRms, listenTeamsChat }) => {
+  await page.evaluate(async ({ isMixed, isJitsi, isTeams, isZoom, botName, mainAudioGraceMs, mainAudioSilenceMs, mainAudioEnergyRms, listenTeamsChat, renderedStreamsKey }) => {
     const w = (globalThis as any) as Record<string, any>;
     if (isMixed) {
       // Zoom/Teams: installRemoteAudioHook (installed pre-nav) mirrors each remote WebRTC audio
@@ -1324,6 +1332,7 @@ export async function startCaptureBridge(
         ?? w.VexaBrowserUtils.createGmeetSpeakers?.({ log: (m: string) => w.logBot?.('[PerSpeaker] ' + m) });
       w.__vexaGmeetCapture = w.VexaBrowserUtils.createGmeetCapture({
         log: (m: string) => w.logBot?.('[PerSpeaker] ' + m),
+        renderedStreams: () => (Array.isArray(w[renderedStreamsKey]) ? w[renderedStreamsKey] : []),
         onAudio: (index: number, pcm: Float32Array) => {
           w.__vexaGmeetSpeakers?.reportTrackAudio?.(index);
           // Bind the glow name at capture time (the v1 producer's inversion): exactly-one-lit ⇒ name.
@@ -1337,6 +1346,7 @@ export async function startCaptureBridge(
       await w.__vexaRemoteAudioReady?.();
     }
   }, { isMixed: mixed, isJitsi: jitsi, isTeams: inv.platform === 'teams', isZoom: inv.platform === 'zoom', botName: inv.botName,
+      renderedStreamsKey: RENDERED_STREAMS_KEY,
       listenTeamsChat: Boolean(options.listenTeamsChat),
       // How long the Teams lane waits for the server mix before capturing every track instead.
       mainAudioGraceMs: Number(process.env.VEXA_TEAMS_MAIN_AUDIO_GRACE_MS || 15000),

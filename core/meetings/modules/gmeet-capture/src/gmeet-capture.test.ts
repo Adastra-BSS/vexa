@@ -6,7 +6,7 @@
  */
 import { pickBoundName } from "./gmeet-capture-v1.js";
 import { GmeetChannelBinder } from "./gmeet-channel-binder.js";
-import { summarizeMediaElements, tapKey } from "./gmeet-capture.js";
+import { summarizeMediaElements, tapKey, tappableStreams } from "./gmeet-capture.js";
 
 let failed = 0;
 const check = (name: string, cond: boolean) => { console.log(`  ${cond ? "✅" : "❌"} ${name}`); if (!cond) failed++; };
@@ -35,6 +35,21 @@ check("below the confidence floor → UNKNOWN (leak-free, never a guess)", b2.na
 check("two streams carrying the same track are one tap", tapKey("stream-a", ["track-1"]) === tapKey("stream-b", ["track-1"]));
 check("different tracks are different taps", tapKey("stream-a", ["track-1"]) !== tapKey("stream-a", ["track-2"]));
 check("a stream with no audio track falls back to its own id", tapKey("stream-a", []) === "stream:stream-a");
+
+// tappableStreams - the page's elements first, then what the host tapped off the page's own
+// playback; a stream is worth a tap only while it carries a live audio track.
+{
+  const track = (id: string, readyState = "live") => ({ id, readyState });
+  const stream = (id: string, tracks: Array<{ id: string; readyState: string }>) => ({ id, getAudioTracks: () => tracks }) as unknown as MediaStream;
+  const element = stream("el", [track("t1")]);
+  const rendered = stream("r", [track("t2")]);
+  const ended = stream("gone", [track("t3", "ended")]);
+  const empty = stream("video-only", []);
+  const out = tappableStreams([element], [rendered, ended, empty]);
+  check("element streams and rendered streams are both tapped, elements first", out.length === 2 && out[0] === element && out[1] === rendered);
+  check("a rendered stream the page also shows in an element is one tap", tappableStreams([element], [stream("again", [track("t1")])]).length === 1);
+  check("with nothing rendered the elements stand alone", tappableStreams([element], []).length === 1);
+}
 
 // summarizeMediaElements - what the page holds when no stream could be tapped, as one log line.
 check("an empty page says so", summarizeMediaElements([]) === "no audio or video elements on the page");

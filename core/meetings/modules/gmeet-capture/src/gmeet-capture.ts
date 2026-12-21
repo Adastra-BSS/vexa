@@ -26,6 +26,10 @@ export interface GmeetCaptureOptions {
   rescanMs?: number;           // default 15000 — discover late joiners
   findRetries?: number;        // default 10
   findDelayMs?: number;        // default 2000
+  /** Streams the host tapped off the page's own playback, read on every scan. Meet can play a
+   *  call through an AudioWorklet of its own with no media element on the page, and then these
+   *  are the only streams that carry the meeting. */
+  renderedStreams?: () => MediaStream[];
 }
 
 export interface GmeetCapture {
@@ -70,6 +74,22 @@ export function summarizeMediaElements(elements: MediaElementFacts[]): string {
  */
 export function tapKey(streamId: string, audioTrackIds: string[]): string {
   return audioTrackIds.length > 0 ? `track:${audioTrackIds[0]}` : `stream:${streamId}`;
+}
+
+/** The streams worth a tap: the page's element streams first, then the rendered ones, each
+ *  audio track once and only while it is live. */
+export function tappableStreams(elementStreams: MediaStream[], renderedStreams: MediaStream[]): MediaStream[] {
+  const seen = new Set<string>();
+  const out: MediaStream[] = [];
+  for (const stream of [...elementStreams, ...renderedStreams]) {
+    const live = stream.getAudioTracks().filter((t) => t.readyState === 'live');
+    if (live.length === 0) continue;
+    const key = tapKey(stream.id, live.map((t) => t.id));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(stream);
+  }
+  return out;
 }
 
 export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
@@ -119,9 +139,14 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
     try { log(`no stream to tap ${when}: ${summarizeMediaElements(mediaElementFacts())}`); } catch { /* diagnostic only */ }
   }
 
-  function connectElement(el: HTMLMediaElement, index: number): boolean {
+  function findStreams(): MediaStream[] {
+    let rendered: MediaStream[] = [];
+    try { rendered = opts.renderedStreams?.() ?? []; } catch { /* a host registry that is not there yet */ }
+    return tappableStreams(findMediaElements().map((el: any) => el.srcObject as MediaStream), rendered);
+  }
+
+  function connectStream(stream: MediaStream, index: number): boolean {
     try {
-      const stream: MediaStream = (el as any).srcObject;
       if (!stream || stream.getAudioTracks().length === 0) return false;
       const key = keyOf(stream);
       if (connectedTaps.has(key)) return false;
@@ -133,7 +158,7 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
       const source = ctx.createMediaStreamSource(stream);
       // AudioWorklet (audio-thread) instead of the deprecated ScriptProcessor,
       // which duplicates/drops buffers under main-thread load — the captured-audio
-      // stutter. connectElement is sync, so wire the node when addModule resolves.
+      // stutter. connectStream is sync, so wire the node when addModule resolves.
       let seen = 0, emitted = 0; // L4 frame-flow diagnostic
       createPcmCaptureNode(ctx, (data) => {
         if (!running) return;
@@ -163,25 +188,24 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
       if (running) return;
       running = true;
 
-      let mediaElements: HTMLMediaElement[] = [];
+      let streams: MediaStream[] = [];
       for (let attempt = 0; attempt < FIND_RETRIES && running; attempt++) {
-        mediaElements = findMediaElements();
-        if (mediaElements.length > 0) break;
+        streams = findStreams();
+        if (streams.length > 0) break;
         await new Promise(r => setTimeout(r, FIND_DELAY));
       }
       if (!running) return;
 
-      for (let i = 0; i < mediaElements.length; i++) {
-        if (connectElement(mediaElements[i], i)) nextIndex = i + 1;
+      for (let i = 0; i < streams.length; i++) {
+        if (connectStream(streams[i], i)) nextIndex = i + 1;
       }
-      nextIndex = Math.max(nextIndex, mediaElements.length);
+      nextIndex = Math.max(nextIndex, streams.length);
 
       rescanTimer = setInterval(() => {
         if (!running) return;
-        for (const el of findMediaElements()) {
-          const stream: MediaStream = (el as any).srcObject;
-          if (stream && !connectedTaps.has(keyOf(stream))) {
-            if (connectElement(el, nextIndex)) nextIndex++;
+        for (const stream of findStreams()) {
+          if (!connectedTaps.has(keyOf(stream))) {
+            if (connectStream(stream, nextIndex)) nextIndex++;
           }
         }
         reportIfNothingTapped('on rescan');
