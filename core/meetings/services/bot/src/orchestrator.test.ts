@@ -705,6 +705,59 @@ async function main(): Promise<void> {
       JSON.stringify(failingNotice.left));
   }
 
+  // ── the end of the stay: leave, then the chat, then the recording's close ──
+  type EndSignal = 'max-active' | 'empty-room' | 'removed' | 'meeting-ended' | 'leave';
+  /** One recorded meeting ended by `signal`; `during` runs inside the leave, `after` once the chat has
+   *  stopped. */
+  const teardown = async (signal: EndSignal, hooks: { during?: (discard: () => void) => void; after?: (discard: () => void) => void } = {}) => {
+    const lc = recordingSink();
+    const order: string[] = [];
+    let alone: (rule: AloneRule) => void = () => {};
+    let removal: (kind?: RemovalKind) => void = () => {};
+    const o = createOrchestrator(inv(), {
+      lifecycle: lc,
+      join: { ...mockJoin('admitted', (fire) => { removal = fire; }), async leave() { order.push('leave'); hooks.during?.(() => o.discard('command')); } },
+      pipeline: { async start() { /* */ }, async stop() { order.push('pipeline.stop'); } },
+      acts: noopActs(), aloneness: controlledAloneness((fire) => { alone = fire; }),
+      chat: {
+        async post() { return { ok: true }; },
+        async listen() { return { ok: true }; },
+        stop() { order.push('chat.stop'); hooks.after?.(() => o.discard('command')); },
+      },
+      recording: { close() { order.push('recording.close'); }, abort() { order.push('recording.abort'); } },
+      leaveNotice: async (kind) => { order.push(`notice:${kind}`); },
+    });
+    if (signal !== 'max-active') {
+      setTimeout(() => {
+        if (signal === 'empty-room') alone('empty-room');
+        else if (signal === 'removed') removal('removed_by_participant');
+        else if (signal === 'meeting-ended') removal('ended');
+        else o.stop('stopped');
+      }, 5);
+    }
+    await o.run(signal === 'max-active' ? { maxActiveMs: 5 } : {});
+    return { order: order.join(), terminal: last(lc.events), discarded: o.isDiscarded() };
+  };
+  {
+    const cap = await teardown('max-active');
+    check('teardown: notice, pipeline stop, leave, chat stop, recording close',
+      cap.order === 'notice:max-active,pipeline.stop,leave,chat.stop,recording.close', cap.order);
+  }
+  for (const signal of ['max-active', 'empty-room', 'removed', 'meeting-ended', 'leave'] as const) {
+    const late = await teardown(signal, { during: (discard) => discard() });
+    check(`late discard after ${signal}: the terminal event is discarded`, late.terminal.discarded?.trigger === 'command' && late.discarded, JSON.stringify(late.terminal));
+    check(`late discard after ${signal}: the recording is aborted, never closed`, late.order.includes('recording.abort') && !late.order.includes('recording.close'), late.order);
+    const tooLate = await teardown(signal, { after: (discard) => discard() });
+    check(`discard once the chat has stopped, after ${signal}: not read`,
+      tooLate.terminal.discarded === undefined && !tooLate.discarded && tooLate.order.endsWith('recording.close') && !tooLate.order.includes('abort'), tooLate.order);
+  }
+  {
+    const lc = recordingSink();
+    await createOrchestrator(inv({ platform: 'teams' }), { lifecycle: lc, join: mockJoin('admitted'), pipeline: noopPipeline(), acts: noopActs(), aloneness: noopAloneness(), joinPath: 'web_client' }).run({ maxActiveMs: 5 });
+    check('join path: on the terminal event only', last(lc.events).join_path === 'web_client' && lc.events.slice(0, -1).every((e) => e.join_path === undefined), JSON.stringify(lc.events));
+    check('join path: the events still conform', allConform(lc.events));
+  }
+
   if (failed) { console.error(`\n❌ orchestrator (L2): ${failed} check(s) FAILED.`); process.exit(1); }
   console.log('\n✅ orchestrator (L2): the meeting machine drives a schema-valid lifecycle.v1 sequence and routes transcript.v1 — offline, every port faked.');
 }

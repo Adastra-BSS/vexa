@@ -29,6 +29,19 @@ Rules:
 - A rule that does not produce a chat notice (P1, P4, P5, P9) leaves silently by design. P1 is the
   common case and would be noise.
 
+## Order of the leave
+
+1. The chat notice, when the row has one (up to 10 seconds).
+2. Capture and the page recorder stop.
+3. The bot leaves the meeting (up to 8 seconds).
+4. The chat stops being read.
+5. The recording is closed: the empty final part that completes it on the server is sent. A discarded
+   recording is never closed.
+6. The terminal event.
+
+A discard that arrives up to step 4 still counts, whatever ended the meeting. After it, a discard is
+not read.
+
 ## Chat notices
 
 Posted once, before the leave, through the same serialized chat sender the join notice uses. The
@@ -90,7 +103,8 @@ Consumers match on `left_alone` for the whole family of rules. The field `alone_
 ## Where it is implemented
 
 - Bot: `core/meetings/services/bot/src/aloneness.ts` (room and quiet rules),
-  `orchestrator.ts` (leave notice, end reasons), `index.ts` (texts, wiring, defaults).
+  `orchestrator.ts` (order of the leave, end reasons), `meeting-chat.ts` (notice texts),
+  `recording.ts` (the final part), `index.ts` (wiring, defaults).
 - Runtime forwarding: `core/runtime/src/runtime_kernel/config.v1.json` and `profiles.py`.
 - Attend: `src/capture_service/supervisor.py` (backstop), `src/common/config.py`,
   `config/stacks/{prod,dev}.yaml`, `scripts/deploy_vexa_aks.sh`, `deployments/capture-local/local_up.sh`.

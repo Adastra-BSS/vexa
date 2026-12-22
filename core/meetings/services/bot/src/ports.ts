@@ -10,11 +10,14 @@
  *   LifecycleSink   → HTTP callback to meeting-api (lifecycle.v1)
  *   ActsSource      → redis pub/sub subscriber (acts.v1)
  *   RecordingSink   → @vexa/recording assembler → upload
+ *   MeetingChat     → the meeting client's chat (meeting-client.ts)
  *
  * The L2 harness substitutes in-memory FAKES for every one of these (no client libs needed).
  */
 import type { BotStatus, LifecycleEvent, Act, TranscriptSegment } from './contracts.js';
 import type { AloneRule } from './aloneness.js';
+import type { ChatMessage } from './chat-commands.js';
+import type { NoticeSendResult } from './join-notice.js';
 
 /** The outcome of the join+admission attempt (an Anti-Corruption verdict, P5 — the
  *  platform's many failure modes translated into the bot's vocabulary). */
@@ -60,6 +63,20 @@ export interface JoinDriver {
    *  ask-to-join (Teams/Meet have a Cancel affordance) and, as a guaranteed drop, close the page so
    *  the request is abandoned even where no cancel button is reachable. Best-effort; never throws. */
   withdraw(reason: string): Promise<void>;
+}
+
+/** How this deployment's bots enter a Teams meeting: through the Teams web page, or as an Azure
+ *  Communication Services participant. */
+export type TeamsJoinPath = 'web_client' | 'acs';
+
+/** The meeting's chat, as the bot reads and writes it. */
+export interface MeetingChat {
+  /** Post one message. Never throws. */
+  post(text: string): Promise<NoticeSendResult>;
+  /** Start reading: messages written after this call, the bot's own excluded. */
+  listen(onMessage: (message: ChatMessage) => void): Promise<{ ok: true } | { ok: false; reason: string; detail?: string }>;
+  /** Stop reading. Idempotent. */
+  stop(): void;
 }
 
 /** The capture → lane → STT → transcript/recording engine. The orchestrator starts/stops

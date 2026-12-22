@@ -9,9 +9,10 @@
  * │    • LifecycleSink  → HTTP POST to inv.meetingApiCallbackUrl (lifecycle.v1, retry/backoff)  ✅ LIVE
  * │    • TranscriptSink → redis stream + pub/sub (transcript.v1)                                ✅ LIVE
  * │    • ActsSource     → redis pub/sub on actsChannel(meetingId) (acts.v1)                     ✅ LIVE
- * ├─ INCREMENT 2b wires the browser join + capture + recording (THIS file):
- * │    • JoinDriver     → @vexa/join.joinMeeting over a @vexa/remote-browser page               ✅ WIRED (L4)
- * │    • Pipeline       → capture bridge → @vexa/{gmeet,mixed}-pipeline → @vexa/transcribe-whisper ✅ WIRED (L4 capture · L2/L3 lane)
+ * ├─ INCREMENT 2b wires the browser join + capture + recording:
+ * │    • MeetingClient  → join, chat and capture for this platform and join path (meeting-client.ts):
+ * │        JoinDriver   → @vexa/join.joinMeeting over a @vexa/remote-browser page                 WIRED (L4)
+ * │        Pipeline     → capture bridge → @vexa/{gmeet,mixed}-pipeline → @vexa/transcribe-whisper WIRED (L4 capture · L2/L3 lane)
  * │    • RecordingSink  → per-chunk upload to inv.recordingUploadUrl (master assembled server-side) ✅ WIRED (L4 upload · L3 sink)
  * │    • Speak          → acts.v1 `speak`/`speak_stop` → meeting-UI mic + VM TTS chain          ✅ WIRED (L4)
  * │    • JoinNotice     → BOT_JOIN_NOTICE posted once into the Teams or Meet chat after capture  WIRED (L2, L4 spike)
@@ -27,64 +28,45 @@
 import { createClient } from 'redis';
 import { loadInvocation, InvocationError, speakerStreamConfigFromEnv, type Invocation } from './config.js';
 import type { Act, LifecycleEvent, TranscriptSegment } from './contracts.js';
-import { createOrchestrator, type LeaveNoticeKind, resolveLeaveNoticeTexts } from './orchestrator.js';
+import { createOrchestrator } from './orchestrator.js';
 import { createHttpLifecycleSink } from './adapters/lifecycle-http.js';
 import { createRedisTranscriptSink, redisClientFrom } from './adapters/transcript-redis.js';
 import { createRedisActsSource, redisActsClientFrom } from './adapters/acts-redis.js';
-import { createBrowserJoinDriver } from './join-driver.js';
-import { JOIN_NOT_BEFORE_ENV } from './join-hold.js';
-import { createBotPipeline, createLivePipeline, createTranscribe, serr, type BotPipeline } from './pipeline.js';
+import { createMeetingClient, resolveTeamsJoinPath, unavailableMeetingClient, type MeetingClient } from './meeting-client.js';
+import { listensToChat, meetingChatFor } from './meeting-chat.js';
+import { createBotPipeline, createTranscribe } from './pipeline.js';
 import { createBotRecordingSink } from './recording.js';
 import { createCaptureSignalRecorder, startBotLogSidecar, wrapTranscribeWithTap, wrapTranscriptWithSnapshot, type CaptureSignalRecorder } from './telemetry.js';
 import { uploadSignalTapes } from './signal-upload.js';
 import { createSttFaultReporter } from './stt-faults.js';
 import { createParticipantPresence } from './participant-presence.js';
-import { startVideoRecording, wantsVideoCapture } from './video-recording.js';
 import { createSpeakerTimeline } from './speaker-timeline.js';
-import { launchBrowser, startCaptureBridge, startRecording, createSpeakController, type BrowserSession, type SpeakController } from './capture-bridge.js';
+import type { SpeakController } from './capture-bridge.js';
 import {
   createRemoteAudioActivityTap, createSilenceAlonenessSource, resolveAloneSilenceWindowMs, resolveEmptyRoomWindowMs,
   resolveNobodyJoinedWindowMs,
 } from './aloneness.js';
 import { installSignalHandlers } from './signals.js';
-import { createJoinNotice, resolveJoinNotice, type JoinNotice, type NoticeSendResult } from './join-notice.js';
-import { createChatCommands, resolveChatCommandTexts, serialTasks, serializeSends, type ChatCommands } from './chat-commands.js';
-import { resolveChatKeepalive, startChatKeepalive } from './chat-keepalive.js';
-import { botEvent } from './telemetry.js';
-import { nudgeTeamsPointer, openTeamsChatPane, refreshTeamsChatPane, sendGoogleMeetChatMessage, sendTeamsChatMessage } from '@vexa/join';
 import type {
   JoinDriver,
   Pipeline,
   LifecycleSink,
   TranscriptSink,
   ActsSource,
-  RecordingSink,
   RemovalKind,
+  TeamsJoinPath,
 } from './ports.js';
 import { createCallLostWatch, resolveCallLostWindowMs, startCallLostMonitor } from './call-lost.js';
+
+/** How long the exit waits for the recording's last uploads. With the 8 s leave before it, it stays
+ *  inside the force-exit watchdog of a signalled end (signals.ts). */
+const RECORDING_DRAIN_MS = 5_000;
 
 /** A console-only lifecycle sink — used for self-host (no `meetingApiCallbackUrl`) and as the
  *  pre-config fallback. The live HTTP sink (createHttpLifecycleSink) replaces it when a
  *  callback URL is configured. */
 function consoleLifecycleSink(): LifecycleSink {
   return { async emit(e: LifecycleEvent) { console.log(`[bot] lifecycle.v1 ${e.status}${e.completion_reason ? ` (${e.completion_reason})` : ''}${e.failure_stage ? ` @${e.failure_stage}` : ''}`); } };
-}
-
-/** A no-op JoinDriver used ONLY when the browser fails to launch — it reports a join failure so
- *  the orchestrator drives to a clean terminal `failed`(join_failure) instead of the root crashing. */
-function noBrowserJoinDriver(reason: string): JoinDriver {
-  return {
-    async join() { console.error(`[bot] no browser session: ${reason}`); return { outcome: 'error', reason: `no browser session: ${reason}` }; },
-    onRemoval() { return () => { /* */ }; },
-    async leave() { /* */ },
-    async withdraw() { /* no browser — nothing to withdraw */ },
-  };
-}
-
-/** An offline Pipeline used when there is no browser to capture from (browser-launch failure):
- *  it satisfies the port so the orchestrator can teardown cleanly; it never captures. */
-function noBrowserPipeline(): Pipeline {
-  return { async start() { /* */ }, async stop() { /* */ } };
 }
 
 /** The meeting id that keys the redis transcript/acts channels (0.11 control-plane convention:
@@ -140,80 +122,6 @@ function voiceHandler(speak: SpeakController): (act: Act) => Promise<void> {
     else if (act.action === 'speak_stop') await speak.stop();
   };
 }
-
-/**
- * The bot's use of the meeting chat: the join notice (BOT_JOIN_NOTICE) and the chat commands
- * (BOT_CHAT_HELP and the two replies; an empty help text turns them off). Both write through one
- * serialized sender, so a reply never interleaves with the notice.
- *
- * Returns the hook the orchestrator runs once capture is up - post the notice, then, when the
- * commands are on, make sure the pane stays open for their reader and keep it receiving
- * (chat-keepalive.ts, BOT_CHAT_KEEPALIVE) - the commands themselves, and the stop for the keepalive.
- * The notice goes out on Teams and Google Meet. Any other platform has no chat sender, so a notice
- * configured there is reported as `join_notice_failed(unsupported_platform)` rather than skipped
- * silently. The commands are Teams only: Meet has no chat reader yet.
- */
-function meetingChatFor(
-  inv: Invocation,
-  env: NodeJS.ProcessEnv,
-  page: BrowserSession['page'],
-  controls: { leave: () => void; discard: () => void },
-): { afterAdmission?: JoinNotice; commands?: ChatCommands; stop?: () => void; leaveNotice: (kind: LeaveNoticeKind) => Promise<void> } {
-  const teams = inv.platform === 'teams';
-  const texts = resolveChatCommandTexts(env);
-  const listening = teams && Boolean(texts.help);
-  const run = serialTasks();
-  const onChatReveal = (moved: boolean) => botEvent('chat_pane_revealed', { meeting_id: inv.meeting_id, moved });
-  const post = teams
-    ? (text: string) => sendTeamsChatMessage(page, text, { keepOpen: listening, onReveal: onChatReveal })
-    : inv.platform === 'google_meet'
-      ? (text: string) => sendGoogleMeetChatMessage(page, text)
-      : async () => ({ ok: false as const, reason: 'unsupported_platform' });
-  const send = serializeSends<NoticeSendResult>(post, run);
-  const notice = createJoinNotice({ text: resolveJoinNotice(env), meetingId: inv.meeting_id, send });
-  const commands = listening
-    ? createChatCommands({ texts, botName: inv.botName, send, onLeave: controls.leave, onDiscard: controls.discard, meetingId: inv.meeting_id })
-    : undefined;
-  // The leave notice: says why the bot is leaving on its own. Teams only, like every other chat send.
-  const leaveTexts = resolveLeaveNoticeTexts(env);
-  const leaveNotice = async (kind: LeaveNoticeKind): Promise<void> => {
-    if (!teams) {
-      botEvent('leave_notice_failed', { meeting_id: inv.meeting_id, kind, reason: 'unsupported_platform' });
-      return;
-    }
-    const result = await send(leaveTexts[kind]);
-    if (result.ok) botEvent('leave_notice_posted', { meeting_id: inv.meeting_id, kind });
-    else botEvent('leave_notice_failed', { meeting_id: inv.meeting_id, kind, reason: result.reason, ...(result.detail ? { detail: result.detail } : {}) });
-  };
-  if (!notice && !commands) return { leaveNotice };
-  let stopKeepalive: (() => void) | undefined;
-  let ended = false;
-  const afterAdmission: JoinNotice = {
-    async post() {
-      if (notice) await notice.post();
-      if (!commands) return;
-      // Already open after the notice; opened here when there is no notice, or the notice failed.
-      const opened = await openTeamsChatPane(page, { onReveal: onChatReveal });
-      if (opened.ok) botEvent('chat_listening', { meeting_id: inv.meeting_id });
-      else botEvent('chat_listen_failed', { meeting_id: inv.meeting_id, reason: opened.reason, ...(opened.detail ? { detail: opened.detail } : {}) });
-      if (ended) return;
-      const mode = resolveChatKeepalive(env);
-      stopKeepalive = startChatKeepalive({
-        mode,
-        nudge: (step) => nudgeTeamsPointer(page, step),
-        refresh: () => run(() => refreshTeamsChatPane(page, { onReveal: onChatReveal })),
-        onRefresh: (result, duration_ms) => {
-          if (result.ok) botEvent('chat_refreshed', { meeting_id: inv.meeting_id, duration_ms });
-          else botEvent('chat_refresh_failed', { meeting_id: inv.meeting_id, reason: result.reason, duration_ms, ...(result.detail ? { detail: result.detail } : {}) });
-        },
-      });
-      if (mode.nudge || mode.refresh) botEvent('chat_keepalive', { meeting_id: inv.meeting_id, nudge: mode.nudge, refresh: mode.refresh });
-    },
-  };
-  const stop = () => { ended = true; stopKeepalive?.(); };
-  return { afterAdmission, commands, stop, leaveNotice };
-}
-
 
 /**
  * Probe the SECONDARY control-plane channel (redis) for the reachability gate (#530). A fresh,
@@ -277,18 +185,12 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   });
   const liveActs = createRedisActsSource({ client: actsClient, meetingId });
 
-  // ── 2b: launch the browser + wire join / capture / recording / speak (L4-gated). ──
-  // Browser-launch failure must NOT crash the root: fall back to the no-browser drivers so the
+  // ── 2b: the meeting client + wire join / capture / recording / speak (L4-gated). ──
+  // Browser-launch failure must NOT crash the root: fall back to a client that cannot join, so the
   // orchestrator still emits a clean terminal failed(join_failure).
-  let session: BrowserSession | null = null;
-  let join: JoinDriver;
-  let pipeline: Pipeline;
-  let botPipeline: BotPipeline | null = null;
+  let client: MeetingClient;
+  let joinPath: TeamsJoinPath | undefined;
   let acts: ActsSource = liveActs;
-  let notice: JoinNotice | undefined;
-  let commands: ChatCommands | undefined;
-  let stopChat: (() => void) | undefined;
-  let leaveNotice: ((kind: LeaveNoticeKind) => Promise<void>) | undefined;
   const recording = inv.recordingEnabled ? createBotRecordingSink({ inv, log: (m) => console.log(`[bot] ${m}`) }) : undefined;
   // O-TEL-1: persist the raw captured-signal.v1 stream for offline replay. Off ⇒ the tap is a
   // single undefined-check and the capture path is byte-for-byte unchanged. VEXA_CAPTURE_SIGNAL=1
@@ -327,14 +229,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   if (speakerStreamConfig) console.log(`[bot] speaker-stream tuning enabled: ${JSON.stringify(speakerStreamConfig)}`);
 
   try {
-    session = await launchBrowser(inv);                                   // L4 (O6/VM)
-    // VEXA_JOIN_NOT_BEFORE rides the workload spec env (NOT invocation.v1 — the contract is
-    // sealed); when set, the driver holds the join flow until it so a spawned-early bot enters
-    // the lobby just before the scheduled start (jana #40).
-    join = createBrowserJoinDriver(session.page, inv, {
-      joinNotBefore: process.env[JOIN_NOT_BEFORE_ENV],
-    });
-    botPipeline = createBotPipeline(inv, transcript, {
+    const engine = createBotPipeline(inv, transcript, {
       // When recording, tee every STT round-trip to <session>.stt.jsonl (the capture/STT/assembly bisect).
       transcribe: signalRecorder ? wrapTranscribeWithTap(createTranscribe(inv), signalRecorder.path) : undefined,
       config: speakerStreamConfig,
@@ -352,70 +247,53 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
         } catch { /* an observation must never disturb the meeting */ }
       },
     });
-    // Defer the page-side capture start to pipeline.start(): the orchestrator calls it AFTER
-    // admission (orchestrator.ts:125), on the LIVE meeting page — where addInitScript has injected
-    // window.VexaBrowserUtils and the participant <audio> elements exist. Starting it at launch ran
-    // the page.evaluate on the BLANK pre-navigation page (no VexaBrowserUtils, no audio), and the
-    // subsequent goto to the meeting URL destroyed that context — so capture never attached. (L4.)
-    const sess = session, bp = botPipeline, rec = recording;
-    // In-meeting chat (jitsi lane) → a transcript.v1 `chat` segment: the sender is the
-    // speaker, the wall clock is the timing (epoch seconds, like the audio lanes), and
-    // `completed` is immediate — a chat line has no draft phase.
-    let chatSeq = 0;
-    const publishChat = (sender: string, text: string): void => {
-      const nowMs = Date.now();
-      void transcript.publish({
-        segment_id: `${inv.connectionId ?? 'session'}:chat:${nowMs}:${chatSeq++}`,
-        speaker: sender,
-        speaker_key: `chat:${sender}`,
-        text,
-        start: nowMs / 1000,
-        end: nowMs / 1000,
-        completed: true,
-        source: 'chat',
-        absolute_start_time: new Date(nowMs).toISOString(),
-        absolute_end_time: new Date(nowMs).toISOString(),
-      }).catch((e) => console.error(`[bot] chat publish rejected: ${String(e)}`));
-    };
-    // The meeting chat: the join notice, and the chat commands' leave/discard back into the
-    // orchestrator (built below; these only run once the meeting is active).
-    const chat = meetingChatFor(inv, env, sess.page, {
-      leave: () => orchestrator.stop('stopped'),
-      discard: () => orchestrator.discard('command'),
+    if (inv.platform === 'teams') joinPath = resolveTeamsJoinPath(env);
+    client = await createMeetingClient(inv, joinPath ?? 'web_client', {
+      env, engine, chatListening: listensToChat(inv, env), telemetry: signalRecorder?.sink,
     });
-    notice = chat.afterAdmission;
-    commands = chat.commands;
-    stopChat = chat.stop;
-    leaveNotice = chat.leaveNotice;
-    // Teams chat feeds the commands and nothing else - never the transcript. Jitsi chat is still
-    // published as transcript `chat` segments.
-    const onChat = inv.platform === 'teams'
-      ? (sender: string, text: string, sentAt?: string): void => { void commands?.handle({ sender, text, sentAt }); }
-      : publishChat;
-    // #593: a post-admission subsystem failure must NEVER self-evict. createLivePipeline wraps the
-    // page-side capture + recording attach + the engine start so pipeline.start() ALWAYS RESOLVES;
-    // each failure surfaces LOUD via onFault (console with a full-fidelity serr(e)) instead of
-    // throwing into the orchestrator's leave-on-fail backstop (which would hang the bot up).
-    pipeline = createLivePipeline({
-      startCapture: () => startCaptureBridge(sess.page, inv, bp, signalRecorder?.sink, onChat, remoteAudioActivity, speakerTimeline, { listenTeamsChat: Boolean(commands), presence }),   // on the live meeting page
-      startRecording: rec ? () => startRecording(sess.page, inv, rec, (tMs) => { speakerTimeline.markRecordingStart(tMs); presence.markRecordingStart(tMs); }) : undefined,          // MediaRecorder → recording.v1
-      startVideo: wantsVideoCapture(inv)                                                    // ffmpeg x11grab → recording.v1
-        ? async () => startVideoRecording(inv, (m) => console.log(`[bot] ${m}`))
-        : undefined,
-      engine: bp,
-      onFault: (stage, e) => {
-        console.error(`[bot] live-pipeline: ${stage} failed (non-fatal, bot stays seated): ${serr(e)}`);
-      },
-    });
-    // Voice: tee acts so `speak`/`speak_stop` reach the SpeakController (gated on voiceAgentEnabled).
-    const speak = createSpeakController(session.page, inv);
-    acts = teeActs(liveActs, voiceHandler(speak));
   } catch (e) {
     console.error(`[bot] browser launch/capture wiring failed — falling back to clean terminal failed: ${String(e)}`);
-    join = noBrowserJoinDriver(String(e));
-    pipeline = noBrowserPipeline();
-    acts = liveActs;
+    client = unavailableMeetingClient(`no browser session: ${String(e)}`);
   }
+  const { join } = client;
+
+  // Voice: tee acts so `speak`/`speak_stop` reach the SpeakController (gated on voiceAgentEnabled).
+  if (client.voice) acts = teeActs(liveActs, voiceHandler(client.voice));
+
+  // In-meeting chat (jitsi lane) → a transcript.v1 `chat` segment: the sender is the
+  // speaker, the wall clock is the timing (epoch seconds, like the audio lanes), and
+  // `completed` is immediate — a chat line has no draft phase.
+  let chatSeq = 0;
+  const publishChat = (sender: string, text: string): void => {
+    const nowMs = Date.now();
+    void transcript.publish({
+      segment_id: `${inv.connectionId ?? 'session'}:chat:${nowMs}:${chatSeq++}`,
+      speaker: sender,
+      speaker_key: `chat:${sender}`,
+      text,
+      start: nowMs / 1000,
+      end: nowMs / 1000,
+      completed: true,
+      source: 'chat',
+      absolute_start_time: new Date(nowMs).toISOString(),
+      absolute_end_time: new Date(nowMs).toISOString(),
+    }).catch((e) => console.error(`[bot] chat publish rejected: ${String(e)}`));
+  };
+  // The meeting chat: the notices, and the chat commands' leave/discard back into the
+  // orchestrator (built below; these only run once the meeting is active).
+  const { afterAdmission, commands, leaveNotice } = meetingChatFor(inv, env, client.chat, {
+    leave: () => orchestrator.stop('stopped'),
+    discard: () => orchestrator.discard('command'),
+  });
+  // Teams chat feeds the commands and nothing else - never the transcript. Jitsi chat is still
+  // published as transcript `chat` segments.
+  const onChat = inv.platform !== 'teams'
+    ? publishChat
+    : commands && ((sender: string, text: string, sentAt?: string): void => { void commands.handle({ sender, text, sentAt }); });
+  const pipeline: Pipeline = {
+    start: () => client.capture.start({ recording, speakerTimeline, presence, remoteAudio: remoteAudioActivity, onChat }),
+    stop: () => client.capture.stop(),
+  };
 
   // Reachability gate (#530): only meaningful under a control plane (a callback URL is set). When
   // present, the orchestrator makes the first `joining` emit load-bearing and, if the callback is
@@ -472,10 +350,12 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     pipeline,
     acts,
     aloneness,
-    recording: recording as RecordingSink | undefined,
+    recording,
     reachability,
-    notice,
+    notice: afterAdmission,
     leaveNotice,
+    chat: client.chat,
+    joinPath,
     degraded: () => {
       const faults = sttFaults.report();
       const timeline = speakerTimeline.snapshot();
@@ -498,11 +378,10 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     return result.exitCode;
   } finally {
     releaseSignals();
-    // Tear down the pipeline (capture bridge + recording + engine) + browser (best-effort — a
-    // teardown failure must not change the exit code). The orchestrator already stopped the pipeline
-    // on a normal end; createLivePipeline.stop() is idempotent, and this also covers an early-exit
-    // path that skipped the orchestrator's teardown. (#593)
-    stopChat?.();
+    // Tear down the chat, the capture and the browser (best-effort — a teardown failure must not
+    // change the exit code). On a normal end the orchestrator already stopped the first two; both
+    // stops are idempotent, and this covers an early exit that skipped its teardown. (#593)
+    client.chat.stop();
     await pipeline.stop().catch(() => { /* best-effort */ });
     await signalRecorder?.close().catch(() => { /* best-effort */ });
     // The two teardown sidecars, written BEFORE the upload reads the directory. Both are
@@ -518,7 +397,9 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     // orchestrator already returned. Runs inside the 30s SIGTERM grace: one attempt, streamed, with
     // its own timeout, so a slow object store cannot ride the grace all the way to a SIGKILL.
     if (!discarded) await uploadSignalTapes(signalRecorder, { inv });
-    if (session) await session.close().catch(() => { /* best-effort */ });
+    await client.close();
+    // The recording's final signal goes out as the run ends, so nothing else gives it time to land.
+    await recording?.drain(RECORDING_DRAIN_MS);
     // Quit the redis connections on teardown (best-effort — a quit failure must not change the
     // exit code; they may never have connected if redis was unreachable).
     await transcriptClient.quit().catch(() => { /* best-effort */ });

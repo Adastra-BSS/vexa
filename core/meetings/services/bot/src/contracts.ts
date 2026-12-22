@@ -77,6 +77,12 @@ export interface LifecycleEvent {
    *  process it. Additive, same liberal-ingestion rationale as `infra_fault`; it survives the
    *  stop-overrides-reason rule that a completion_reason would not. */
   discarded?: { at: string; trigger: 'command' };
+  /** How the bot entered a Teams meeting; absent on every other platform. Additive, same
+   *  liberal-ingestion rationale as `infra_fault`. */
+  join_path?: 'web_client' | 'acs';
+  /** Seconds the bot occupied an Azure Communication Services seat; only on the `acs` join path.
+   *  Additive, same rationale. */
+  acs_seat_s?: number;
 }
 
 /** The legal transitions — the machine the bot MUST obey (lifecycle.v1/README.md). */

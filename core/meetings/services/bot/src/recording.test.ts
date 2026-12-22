@@ -8,9 +8,9 @@
  *   • each chunk() uploads IMMEDIATELY (before any close), in seq order, with bytes forwarded;
  *   • a simulated mid-meeting kill (close never called, no final) leaves every finished part
  *     ALREADY durable — no all-or-nothing loss (V2/#412);
- *   • the empty is_final chunk is FORWARDED (the COMPLETED signal), never dropped;
- *   • close() with no prior final sends EXACTLY ONE empty is_final fallback (the live Stop race),
- *     and fires at most once; a never-fed session's close is a no-op;
+ *   • the recorder's own is_final chunk does not complete the recording: only close() sends the
+ *     final signal, exactly once, whether or not that chunk arrived; a never-fed close is a no-op;
+ *   • drain() waits for close's signal, bounded;
  *   • over the real RecordingService HTTP wire, session_uid == inv.connectionId on every chunk,
  *     seq monotone, only the last is_final (the split/404-guard contract).
  * Run: npx tsx src/recording.test.ts
@@ -72,14 +72,17 @@ async function main(): Promise<void> {
       seen.every((s) => !s.isFinal), JSON.stringify(seen));
   }
 
-  // ── 3) the empty is_final chunk is FORWARDED (COMPLETED signal), not dropped ─────────────────
+  // ── 3) the recorder's is_final chunk waits for close: the meeting can still be discarded ──────
   {
     const { seen, upload } = fakeUploader();
     const sink = createBotRecordingSink({ inv: inv(), uploadChunk: upload });
     sink.chunk('google_meet/m3', 0, false, 'webm', new Uint8Array([9, 9]));
     sink.chunk('google_meet/m3', 1, true, 'webm', new Uint8Array(0)); // empty final = COMPLETED signal
     await flush();
-    check('final: empty is_final forwarded (not dropped)', seen.length === 2, String(seen.length));
+    check('final: the recorder stopping does not complete the recording', seen.length === 1 && !seen[0].isFinal, JSON.stringify(seen));
+    sink.close('google_meet/m3');
+    await flush();
+    check('final: close sends the signal', seen.length === 2, String(seen.length));
     const fin = seen[seen.length - 1];
     check('final: last upload is isFinal=true, 0 bytes', !!fin && fin.isFinal && fin.len === 0, JSON.stringify(fin));
   }
@@ -112,6 +115,46 @@ async function main(): Promise<void> {
     await flush();
     check('no-double-final: a real final was sent → close adds nothing',
       seen.filter((s) => s.isFinal).length === 1 && seen.length === 2, JSON.stringify(seen));
+  }
+
+  // ── 5b) a discard between the recorder's stop and close leaves no completed recording ────────
+  {
+    const { seen, upload } = fakeUploader();
+    const sink = createBotRecordingSink({ inv: inv(), uploadChunk: upload });
+    sink.chunk('teams/m5b', 0, false, 'webm', new Uint8Array([1]));
+    sink.chunk('teams/m5b', 1, true, 'webm', new Uint8Array(0));
+    await flush();
+    sink.abort('teams/m5b');
+    sink.close('teams/m5b');
+    await flush();
+    check('late discard: no final signal ever left the bot', seen.every((s) => !s.isFinal), JSON.stringify(seen));
+  }
+
+  // ── 5c) a final chunk that carries bytes: the bytes go at once, the signal still waits ────────
+  {
+    const { seen, upload } = fakeUploader();
+    const sink = createBotRecordingSink({ inv: inv(), uploadChunk: upload });
+    sink.chunk('teams/m5c', 0, true, 'webm', new Uint8Array([1, 2]));
+    await flush();
+    sink.close('teams/m5c');
+    await flush();
+    check('final with bytes: uploaded as a part, then the empty signal',
+      JSON.stringify(seen.map((s) => [s.seq, s.isFinal, s.len])) === '[[0,false,2],[1,true,0]]', JSON.stringify(seen));
+  }
+
+  // ── 5d) drain waits for the signal close queued, and gives up on a stuck upload ───────────────
+  {
+    const seen: number[] = [];
+    const sink = createBotRecordingSink({ inv: inv(), uploadChunk: async (seq) => { await new Promise((r) => setTimeout(r, 20)); seen.push(seq); } });
+    sink.chunk('teams/m5d', 0, false, 'webm', new Uint8Array([1]));
+    sink.close('teams/m5d');
+    await sink.drain(5_000);
+    check('drain: the final signal has landed', seen.join() === '0,1', seen.join());
+    const stuck = createBotRecordingSink({ inv: inv(), uploadChunk: () => new Promise<void>(() => { /* never */ }) });
+    stuck.chunk('teams/stuck', 0, false, 'webm', new Uint8Array([1]));
+    const startedAt = Date.now();
+    await stuck.drain(30);
+    check('drain: bounded', Date.now() - startedAt < 1_000);
   }
 
   // ── 6) close() on a never-fed session is a no-op (no phantom recording) ──────────────────────
@@ -153,6 +196,7 @@ async function main(): Promise<void> {
     sink.chunk('google_meet/w', 0, false, 'webm', new Uint8Array([1, 2, 3, 4]));
     sink.chunk('google_meet/w', 1, false, 'webm', new Uint8Array([5, 6]));
     sink.chunk('google_meet/w', 2, true, 'webm', new Uint8Array(0));
+    sink.close('google_meet/w');
     for (let i = 0; i < 100 && wire.length < 3; i++) await new Promise((r) => setTimeout(r, 10));
     await new Promise<void>((r) => server.close(() => r()));
 
@@ -189,7 +233,7 @@ async function main(): Promise<void> {
   }
 
   if (failed) { console.error(`\n❌ recording (L3): ${failed} check(s) FAILED.`); process.exit(1); }
-  console.log('\n✅ recording (L3): each recording.v1 timeslice uploads immediately (seq-ordered, session_uid==connectionId); a mid-meeting kill leaves every finished part durable; the empty is_final signal is forwarded; close() synthesizes the final signal at most once (injected uploader + real RecordingService HTTP wire · no whole-recording buffering).');
+  console.log('\n✅ recording (L3): each recording.v1 timeslice uploads immediately (seq-ordered, session_uid==connectionId); a mid-meeting kill leaves every finished part durable; close() alone sends the final signal, at most once (injected uploader + real RecordingService HTTP wire · no whole-recording buffering).');
 }
 
 void main();
