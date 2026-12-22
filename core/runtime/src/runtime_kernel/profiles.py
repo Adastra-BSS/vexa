@@ -141,6 +141,8 @@ def default_registry() -> ProfileRegistry:
             "BOT_SPEAKER_CONFIRM_THRESHOLD",
             "BOT_SPEAKER_MAX_BUFFER_SEC",
             "BOT_SPEAKER_IDLE_TIMEOUT_SEC",
+            # web_client | acs - how a bot joins a Teams meeting (bot src/meeting-client.ts).
+            "BOT_TEAMS_JOIN_PATH",
             # Free text, forwarded verbatim (multi-line, any language): the bot's join notice and
             # its chat commands' help text and replies.
             "BOT_JOIN_NOTICE",

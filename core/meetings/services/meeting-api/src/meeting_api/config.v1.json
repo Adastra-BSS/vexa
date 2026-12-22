@@ -322,6 +322,25 @@
    ]
   },
   {
+   "key": "ACS_ENDPOINT",
+   "class": "capability",
+   "capability": "acs_identity",
+   "description": "endpoint of this deployment's Azure Communication Services resource (https://<name>.<region>.communication.azure.com), where bots on the acs Teams join path get their users and tokens",
+   "targets": [
+    "helm"
+   ]
+  },
+  {
+   "key": "ACS_CLIENT_ID",
+   "class": "capability",
+   "capability": "acs_identity",
+   "secret": false,
+   "description": "client id of the managed identity that may create ACS users; the pod's workload identity token is exchanged for it",
+   "targets": [
+    "helm"
+   ]
+  },
+  {
    "key": "MEETING_TOKEN_TTL_SECONDS",
    "class": "defaulted",
    "default": "18000",
@@ -709,6 +728,11 @@
    "description": "recordings persist to the object store (chunk upload + finalize → meeting.data JSONB)",
    "mode": "all",
    "when_unconfigured": "recording upload/finalize fails at request time with a storage auth error; transcripts are unaffected"
+  },
+  "acs_identity": {
+   "description": "bots can join Teams through Azure Communication Services (meeting-api issues each its own ACS user and token)",
+   "mode": "all",
+   "when_unconfigured": "GET /internal/bots/acs-credential answers 503, so a bot on the acs join path ends failed naming the token; bots on the web client are unaffected"
   },
   "azure_object_storage": {
    "description": "recordings persist to Azure Blob Storage instead of the S3-compatible store (STORAGE_BACKEND=azure)",

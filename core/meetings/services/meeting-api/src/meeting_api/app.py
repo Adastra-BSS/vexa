@@ -13,6 +13,8 @@ sub-package of ``meeting_api`` mounted here (the v0.12 analog of the parent ``ma
     POST ``/ws/authorize-subscribe`` (+ the ``transcription_segments`` → ``tc:…:mutable`` consumer).
   * **recordings** — POST ``/internal/recordings/upload``, GET ``/recordings``,
     GET ``/recordings/{id}/master`` (chunks + master → ``meeting.data`` JSONB).
+  * **acs_identity** - GET ``/internal/bots/acs-credential``: a bot joining Teams through ACS trades
+    its MeetingToken for its meeting's own ACS user and token.
   * **obs** — ``TraceMiddleware`` (logevent.v1 trace_id threading) + the shared ``GET /health``.
 
 webhooks + scheduling are library bricks (no HTTP surface of their own in the core path — they are
@@ -34,6 +36,7 @@ from typing import Optional
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from . import acs_identity as _acs_identity
 from . import bot_spawn as _bot_spawn
 from . import recordings as _recordings
 from .collector.app import build_router as _build_collector_router
@@ -182,6 +185,8 @@ def create_app(
     # calendar-sync user edges (async callables from the composition root; None → routes 503)
     calendar_sync_now: Optional["object"] = None,
     calendar_sync_status: Optional["object"] = None,
+    # issues and revokes the ACS identity of bots on the ACS join path (None → the route answers 503)
+    acs_identity: Optional["_acs_identity.AcsIdentityService"] = None,
 ) -> FastAPI:
     """Build the unified meeting-api app from the injected ports.
 
@@ -261,6 +266,7 @@ def create_app(
         transcript_finalizer,
         delivery_ledger,
         discard_eraser=_erase_discarded,
+        acs_identity=acs_identity,
     )
 
     # --- bot_spawn: POST /bots (invocation.v1 + runtime.v1) ---
@@ -304,6 +310,12 @@ def create_app(
     if recording_repo is None:
         recording_repo = _recordings_fakes().InMemoryRecordingRepo()
     app.include_router(_recordings.build_router(recording_repo, storage, token_secret=token_secret))
+
+    # --- acs_identity: the ACS credential of a bot that joins Teams through ACS ---
+    app.include_router(_acs_identity.build_router(
+        acs_identity,
+        verify_token=lambda token: _recordings.verify_meeting_token(token, secret=token_secret),
+    ))
 
     # --- webhooks: GET /webhooks/deliveries — the per-user delivery history the dashboard reads (#841) ---
     app.include_router(_build_webhooks_router(delivery_ledger))
@@ -363,6 +375,7 @@ def _mount_lifecycle(
     transcript_finalizer: "object" = None,
     delivery_ledger: "object" = None,
     discard_eraser: "object" = None,
+    acs_identity: "Optional[_acs_identity.AcsIdentityService]" = None,
 ) -> None:
     """Register the lifecycle.v1 callback route on the unified app (the lifecycle receiver's
     ``/bots/internal/callback/lifecycle`` handler, sharing the app's TraceMiddleware).
@@ -918,6 +931,17 @@ def _mount_lifecycle(
                     log_event("meeting_copilot_reap_failed", audience="system", level="warning",
                               span="lifecycle.callback",
                               fields={"meeting_row_id": meeting_row_id, "error": str(e)})
+        if (
+            acs_identity is not None
+            and terminal_advanced
+            and (meeting_row.get("data") or {}).get("acs_user_id")
+        ):
+            try:
+                await acs_identity.revoke(meeting_row["id"])
+            except Exception as e:  # noqa: BLE001 - the reconcile pass deletes what this missed
+                log_event("acs_identity_revoke_deferred", audience="system", level="warning",
+                          span="lifecycle.callback",
+                          fields={"meeting_id": meeting_row["id"], "error": str(e)})
         log_event(
             "meeting_lifecycle_advanced", audience="user", span="lifecycle.callback",
             meeting_id=rec.connection_id,

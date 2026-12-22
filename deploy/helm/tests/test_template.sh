@@ -339,6 +339,33 @@ else
   echo "  FAIL: TRANSCRIPTION_SERVICE_TOKEN secretKeyRef is not optional"; fail=1
 fi
 
+# Teams join path and the ACS identity issuer. The defaults must leave a deployment on the web client,
+# with no ACS endpoint for meeting-api to reach.
+env_is() { grep -A1 -- "- name: $2\$" <<< "$1" | grep -qF "value: \"$3\""; }
+RT_DEF="$(helm template vexa "$CHART" -n vexa -f "$CHART/values-test.yaml" \
+  --show-only templates/deployment-runtime.yaml)"
+if env_is "$RT_DEF" BOT_TEAMS_JOIN_PATH web_client && env_is "$MA_DEF" ACS_ENDPOINT "" && env_is "$MA_DEF" ACS_CLIENT_ID ""; then
+  echo "  OK: bots join Teams through the web client by default, without ACS"
+else
+  echo "  FAIL: default Teams join path or ACS env is wrong"; fail=1
+fi
+RT_ACS="$(helm template vexa "$CHART" -n vexa -f "$CHART/values-test.yaml" \
+  --set runtime.teamsJoinPath=acs --show-only templates/deployment-runtime.yaml)"
+MA_ACS="$(helm template vexa "$CHART" -n vexa -f "$CHART/values-test.yaml" \
+  --set meetingApi.acs.endpoint=https://a.europe.communication.azure.com \
+  --set meetingApi.acs.clientId=00000000-0000-0000-0000-000000000002 \
+  --show-only templates/deployment-meeting-api.yaml)"
+if env_is "$RT_ACS" BOT_TEAMS_JOIN_PATH acs; then
+  echo "  OK: runtime.teamsJoinPath reaches the bots' env"
+else
+  echo "  FAIL: BOT_TEAMS_JOIN_PATH missing from the runtime Deployment"; fail=1
+fi
+if env_is "$MA_ACS" ACS_ENDPOINT https://a.europe.communication.azure.com && env_is "$MA_ACS" ACS_CLIENT_ID 00000000-0000-0000-0000-000000000002; then
+  echo "  OK: meeting-api carries ACS_ENDPOINT and ACS_CLIENT_ID"
+else
+  echo "  FAIL: ACS_ENDPOINT or ACS_CLIENT_ID missing from the meeting-api Deployment"; fail=1
+fi
+
 # #37 — digest pinning. A tag says which build you ASKED for and can be re-pointed afterwards; a
 # digest says which build is RUNNING. The AKS deployment pins every component by digest, so a
 # release manifest reports exactly what is on the nodes.

@@ -59,6 +59,8 @@ Docker to build the images. It proves the control plane stands up and `/health` 
 | `meetingApi.azureStorageAccountUrl` | `""` | Keyless Azure Blob: `https://<account>.blob.core.windows.net`, authenticated with `DefaultAzureCredential` (workload identity), so the account can disable shared-key access. The connection string wins when both are set. |
 | `meetingApi.serviceAccount.create` / `.name` / `.annotations` | `false` / `""` / `{}` | ServiceAccount the meeting-api Pod runs as (`name` empty = namespace default). For workload identity: `create: true`, a `name`, and the `azure.workload.identity/client-id` annotation. |
 | `meetingApi.podLabels` | `{}` | Extra Pod template labels (not the selector), e.g. `azure.workload.identity/use: "true"`. |
+| `meetingApi.acs.endpoint` / `.clientId` | `""` / `""` | Azure Communication Services resource, and the client id of the managed identity that may create ACS users in it. Reached with workload identity: federate that identity to the meeting-api ServiceAccount. Needed when `runtime.teamsJoinPath` is `acs`. |
+| `runtime.teamsJoinPath` | `web_client` | How bots join Teams: `web_client` or `acs` (Azure Communication Services). |
 | `minio.service.type` | `ClusterIP` | `NodePort` to reach presigned download URLs browser-side on dev clusters. |
 
 ## Known boundaries (v0.12)

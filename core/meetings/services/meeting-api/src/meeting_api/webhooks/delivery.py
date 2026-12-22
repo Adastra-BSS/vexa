@@ -35,7 +35,7 @@ _DEFAULT_ENABLED = frozenset({"meeting.completed"})
 _INTERNAL_DATA_KEYS = frozenset({
     "webhook_delivery", "webhook_deliveries", "webhook_secret", "webhook_secrets",
     "webhook_events", "webhook_url", "outbound_events",
-    "bot_container_id", "container_name",
+    "bot_container_id", "container_name", "acs_user_id",
     # Internal rating input. Consumers receive only the privacy-safe, frozen
     # `service_provenance` projection assembled at terminal finalization.
     "transcription_provider",
