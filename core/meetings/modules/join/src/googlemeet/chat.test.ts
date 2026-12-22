@@ -11,7 +11,7 @@
 
 import { JSDOM } from 'jsdom';
 import type { ChatPage } from '../msteams/chat';
-import { sendGoogleMeetChatMessage } from './chat';
+import { loadGoogleMeetChat, sendGoogleMeetChatMessage } from './chat';
 import { googleChatButtonSelectors, googleChatInputSelectors, googleChatSendButtonSelectors } from './selectors';
 
 let passed = 0, failed = 0;
@@ -217,6 +217,39 @@ const NOTICE = 'This meeting is recorded by Attend Notetaker.\nTato schuzka je n
     const { page, actions } = fakePage();
     check('blank text -> error', (await sendGoogleMeetChatMessage(page, '  \n ', FAST)).ok, false);
     check('blank text opens nothing', actions, []);
+  }
+
+  // Attend dev-rukhun, 2026-12-22, Vexa meeting 58: the join notice failed on its click, the panel
+  // was never opened, and the bot's chat reader saw none of the three messages written after it.
+  // Meet puts messages into the page only once the panel has been opened.
+  console.log('\n=== loading the chat for the reader ===');
+  {
+    const { page, actions, isPanelOpen } = fakePage();
+    check('the panel is opened and closed again', [await loadGoogleMeetChat(page, FAST), actions, isPanelOpen()],
+      [{ ok: true }, ['open-panel', 'close-panel'], false]);
+  }
+  {
+    const { page, actions, isPanelOpen } = fakePage({ panelOpen: true });
+    check('a panel already open is left as it is', [await loadGoogleMeetChat(page, FAST), actions, isPanelOpen()], [{ ok: true }, [], true]);
+  }
+  {
+    const { page } = fakePage({ buttonAfterWaits: 3 });
+    check('a chat button that renders late is waited for', await loadGoogleMeetChat(page, FAST), { ok: true });
+  }
+  {
+    const { page } = fakePage({ chatButton: 'absent' });
+    check('no chat button -> chat_disabled', await loadGoogleMeetChat(page, FAST), { ok: false, reason: 'chat_disabled', detail: 'no chat button' });
+  }
+  {
+    const { page, isPanelOpen } = fakePage({ inputInPanel: false });
+    check('a panel that never shows its compose box -> input_not_found, and it is closed again',
+      [await loadGoogleMeetChat(page, FAST), isPanelOpen()], [{ ok: false, reason: 'input_not_found' }, false]);
+  }
+  {
+    const { page } = fakePage({ clickThrows: true });
+    const result = await loadGoogleMeetChat(page, FAST);
+    check('a click that fails -> error with the cause, never a throw',
+      [result.ok, !result.ok && result.reason, !result.ok && /closed/.test(result.detail ?? '')], [false, 'error', true]);
   }
 
   console.log(`\n=== summary: ${passed} passed, ${failed} failed ===`);

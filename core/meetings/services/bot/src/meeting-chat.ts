@@ -9,19 +9,25 @@
  *   Teams  messages are in the DOM only while the chat pane is open, so the pane is kept open, and
  *          a long-seated guest page stops being sent messages, so the keepalive nudges the pointer
  *          and reopens the pane (chat-keepalive.ts, BOT_CHAT_KEEPALIVE).
- *   Meet   rendered messages stay in the DOM with the panel closed, so each post opens and closes
- *          the panel and nothing is kept open. Only the pointer nudge runs: there is no pane to
- *          reopen.
+ *   Meet   messages are in the DOM once the panel has been opened, and stay there with it closed.
+ *          The panel is opened once, then the reader is started, then the notice is posted, in
+ *          that order: what the panel shows on its first opening (a pinned message, a continuous
+ *          chat's history) is older than the bot's stay, and a reader already running would take
+ *          it for new commands. When the panel cannot be opened the notice gets its chance to
+ *          open it and the reader starts after that; when neither opens it there is no reader.
+ *          Each later post opens and closes the panel. Only the pointer nudge runs: there is no
+ *          pane to reopen.
  *
  * Any other platform has no chat sender, so a notice configured there is reported as failed with
  * `unsupported_platform` rather than skipped silently, and nobody's chat is read.
  */
-import { nudgeTeamsPointer, openTeamsChatPane, refreshTeamsChatPane, sendGoogleMeetChatMessage, sendTeamsChatMessage } from '@vexa/join';
+import { loadGoogleMeetChat, nudgeTeamsPointer, openTeamsChatPane, refreshTeamsChatPane, sendGoogleMeetChatMessage, sendTeamsChatMessage } from '@vexa/join';
 import type { BrowserSession } from './capture-bridge.js';
 import { createChatCommands, resolveChatCommandTexts, serialTasks, serializeSends, type ChatCommands } from './chat-commands.js';
 import { resolveChatKeepalive, startChatKeepalive, type ChatKeepaliveOptions, type ChatRefreshResult } from './chat-keepalive.js';
 import type { Invocation } from './config.js';
 import { createJoinNotice, resolveJoinNotice, type JoinNotice, type NoticeSendResult } from './join-notice.js';
+import { startMeetChatReader } from './meet-chat-reader.js';
 import { resolveLeaveNoticeTexts, type LeaveNoticeKind } from './orchestrator.js';
 import { botEvent } from './telemetry.js';
 
@@ -33,6 +39,9 @@ export interface MeetingChatDriver {
   sendTeams(page: ChatPage, text: string, options?: { keepOpen?: boolean; onReveal?: (moved: boolean) => void }): Promise<NoticeSendResult>;
   sendMeet(page: ChatPage, text: string): Promise<NoticeSendResult>;
   openTeamsPane(page: ChatPage, options?: { onReveal?: (moved: boolean) => void }): Promise<PaneResult>;
+  loadMeetChat(page: ChatPage): Promise<PaneResult>;
+  /** Start the Meet chat reader on the page; false when the page cannot host one. */
+  startMeetReader(page: ChatPage): Promise<boolean>;
   refreshTeamsPane(page: ChatPage, options?: { onReveal?: (moved: boolean) => void }): Promise<ChatRefreshResult>;
   nudgePointer(page: ChatPage, step: number): Promise<unknown>;
 }
@@ -41,6 +50,8 @@ const joinDriver: MeetingChatDriver = {
   sendTeams: (page, text, options) => sendTeamsChatMessage(page, text, options),
   sendMeet: (page, text) => sendGoogleMeetChatMessage(page, text),
   openTeamsPane: (page, options) => openTeamsChatPane(page, options),
+  loadMeetChat: (page) => loadGoogleMeetChat(page),
+  startMeetReader: (page) => startMeetChatReader(page),
   refreshTeamsPane: (page, options) => refreshTeamsChatPane(page, options),
   nudgePointer: (page, step) => nudgeTeamsPointer(page, step),
 };
@@ -85,7 +96,14 @@ export function meetingChatFor(
       ? (text: string) => driver.sendMeet(page, text)
       : async (): Promise<NoticeSendResult> => ({ ok: false, reason: 'unsupported_platform' });
   const send = serializeSends<NoticeSendResult>(post, run);
-  const notice = createJoinNotice({ text: resolveJoinNotice(env), meetingId: inv.meeting_id, send, emit });
+  // Whether the notice went out, which on Meet also means the chat panel has been opened.
+  let noticePosted = false;
+  const sendNotice = async (text: string): Promise<NoticeSendResult> => {
+    const result = await send(text);
+    noticePosted = result.ok;
+    return result;
+  };
+  const notice = createJoinNotice({ text: resolveJoinNotice(env), meetingId: inv.meeting_id, send: sendNotice, emit });
   const commands = listening
     ? createChatCommands({ texts, botName: inv.botName, send, onLeave: controls.leave, onDiscard: controls.discard, meetingId: inv.meeting_id, emit })
     : undefined;
@@ -107,10 +125,27 @@ export function meetingChatFor(
   let ended = false;
   const afterAdmission: JoinNotice = {
     async post() {
+      const reader = async (): Promise<PaneResult> =>
+        (await driver.startMeetReader(page)) ? { ok: true } : { ok: false, reason: 'reader_not_started' };
+      // Meet: the panel first, through the same queue as the sends so it never clicks the chat
+      // button under a post, and the reader on the page that now holds whatever was there.
+      let meetChat: PaneResult | undefined;
+      if (meet && commands) {
+        meetChat = await run(() => driver.loadMeetChat(page));
+        if (meetChat.ok) meetChat = await reader();
+      }
+      const loadedBeforeNotice = meetChat?.ok === true;
       if (notice) await notice.post();
       if (!commands) return;
-      // Teams: already open after the notice; opened here when there is no notice, or it failed.
-      const opened: PaneResult = teams ? await driver.openTeamsPane(page, { onReveal: onChatReveal }) : { ok: true };
+      let opened: PaneResult;
+      if (teams) {
+        // Already open after the notice; opened here when there is no notice, or it failed.
+        opened = await driver.openTeamsPane(page, { onReveal: onChatReveal });
+      } else if (loadedBeforeNotice || !noticePosted) {
+        opened = meetChat ?? { ok: true };
+      } else {
+        opened = await reader();
+      }
       if (opened.ok) emit('chat_listening', { meeting_id: inv.meeting_id });
       else emit('chat_listen_failed', { meeting_id: inv.meeting_id, reason: opened.reason, ...(opened.detail ? { detail: opened.detail } : {}) });
       if (ended) return;

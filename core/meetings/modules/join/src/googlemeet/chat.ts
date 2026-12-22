@@ -40,6 +40,14 @@ export type GoogleMeetChatSendResult =
   | { ok: true; timings: GoogleMeetChatTimings; format: "plain"; resent?: boolean }
   | { ok: false; reason: GoogleMeetChatFailure; detail?: string };
 
+export type GoogleMeetChatLoadResult = { ok: true } | { ok: false; reason: GoogleMeetChatFailure; detail?: string };
+
+export interface GoogleMeetChatLoadOptions {
+  buttonTimeoutMs?: number;
+  inputTimeoutMs?: number;
+  pollMs?: number;
+}
+
 export interface GoogleMeetChatSendOptions {
   buttonTimeoutMs?: number;
   inputTimeoutMs?: number;
@@ -141,5 +149,32 @@ export async function sendGoogleMeetChatMessage(
     return { ok: false, reason: "error", detail: String(e?.message || e).slice(0, 200) };
   } finally {
     if (openedPanel) await openedPanel.click().catch(() => { /* best-effort: the post already counted */ });
+  }
+}
+
+/**
+ * Make the chat readable from the page: open the panel once and close it again.
+ *
+ * Meet puts chat messages into the page only once the panel has been opened; after that they stay
+ * there, and new ones arrive, with the panel closed. A reader started on a page whose panel was
+ * never opened sees no message at all, so whoever listens to the chat calls this first instead of
+ * counting on an earlier post to have opened it. A panel that is already open is left as it is.
+ *
+ * Never throws, like the sender.
+ */
+export async function loadGoogleMeetChat(page: ChatPage | Page, options: GoogleMeetChatLoadOptions = {}): Promise<GoogleMeetChatLoadResult> {
+  const chatPage = page as ChatPage;
+  const { buttonTimeoutMs = GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, inputTimeoutMs = 5000, pollMs = 250 } = options;
+  try {
+    if (await firstVisible(chatPage, googleChatInputSelectors)) return { ok: true };
+    const button = await waitFor(() => firstVisible(chatPage, googleChatButtonSelectors), buttonTimeoutMs, pollMs, chatPage);
+    if (!button) return { ok: false, reason: "chat_disabled", detail: "no chat button" };
+    await button.locator.click();
+    // The compose box is the sign that the panel, and the message list with it, has rendered.
+    const input = await waitFor(() => firstVisible(chatPage, googleChatInputSelectors), inputTimeoutMs, pollMs, chatPage);
+    await button.locator.click().catch(() => { /* best-effort: an open panel still feeds the reader */ });
+    return input ? { ok: true } : { ok: false, reason: "input_not_found" };
+  } catch (e: any) {
+    return { ok: false, reason: "error", detail: String(e?.message || e).slice(0, 200) };
   }
 }

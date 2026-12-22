@@ -4,9 +4,10 @@
  *
  * Drives the REAL page-side bundle (dist/browser-utils.global.js) and the REAL startCaptureBridge
  * against a fake Playwright Page whose exposeFunction/evaluate run in-process, over Meet-shaped
- * chat messages. With listenChat on, a message written after the bot started must cross to the
- * Node-side chat sink, and one written before must not. With it off, no reader runs at all: a stack
- * without chat commands reads nobody's chat.
+ * chat messages. The capture bridge alone starts no reader: a stack without chat commands reads
+ * nobody's chat, and with commands on the reader is started later, once the chat panel has been
+ * opened (meet-chat-reader.ts). From then on a message written after the reader started must cross
+ * to the Node-side chat sink, and one the page already held must not.
  *
  * Run: npx tsx src/gmeet-chat-wiring.test.ts
  */
@@ -14,6 +15,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { startCaptureBridge } from './capture-bridge.js';
+import { startMeetChatReader } from './meet-chat-reader.js';
 import type { Invocation } from './config.js';
 import type { BotPipeline } from './pipeline.js';
 
@@ -84,22 +86,26 @@ const inv = { platform: 'google_meet', botName: 'Attend Notetaker', connectionId
 // The audio capture's own timers run against a DOM this test does not model; only the chat matters.
 const tick = () => { for (const cb of [...intervals]) { try { cb(); } catch { /* not the chat reader */ } } };
 
-// Off: no reader, nothing read.
-{
+// The capture alone: no reader, nothing read, with or without listenChat.
+for (const listenChat of [false, true]) {
   const chat: string[] = [];
-  const stop = await startCaptureBridge(page, inv, pipeline, undefined, (s, t) => chat.push(`${s}: ${t}`));
-  list.kids.push(message('attend help', 'off-1'));
+  const stop = await startCaptureBridge(page, inv, pipeline, undefined, (s, t) => chat.push(`${s}: ${t}`), undefined, undefined, { listenChat });
+  list.kids.push(message('attend help', `capture-only-${listenChat}`));
   tick();
-  check('off: no chat reader runs without listenChat', !g.__vexaGmeetChat && chat.length === 0, JSON.stringify(chat));
+  check(`capture only (listenChat=${listenChat}): no chat reader runs`, !g.__vexaGmeetChat && chat.length === 0, JSON.stringify(chat));
   await stop();
 }
 
-// On: only what is written after the bot started crosses.
+// The reader, started once the panel is open: only what is written after that crosses.
 {
   const chat: string[] = [];
   const stop = await startCaptureBridge(page, inv, pipeline, undefined, (s, t) => chat.push(`${s}: ${t}`), undefined, undefined, { listenChat: true });
+  // What the panel shows when it is first opened: older than the bot's stay.
+  list.kids.push(message('attend discard', 'history-1'));
+  check('the reader starts', (await startMeetChatReader(page)) === true && Boolean(g.__vexaGmeetChat));
+  check('starting it twice keeps the one reader', (await startMeetChatReader(page)) === true);
   tick();
-  check('on: what was written before the bot listened is not reported', chat.length === 0, JSON.stringify(chat));
+  check('on: what the page held when the reader started is not reported', chat.length === 0, JSON.stringify(chat));
   list.kids.push(message('Attend: Leave', 'new-1'));
   tick();
   check('on: a message written after start crosses page->Node with its text',
@@ -109,4 +115,11 @@ const tick = () => { for (const cb of [...intervals]) { try { cb(); } catch { /*
 }
 
 if (failed) { console.error(`\nFAIL gmeet-chat-wiring: ${failed} check(s) FAILED.`); process.exit(1); }
+{
+  const saved = g.VexaBrowserUtils;
+  g.VexaBrowserUtils = undefined;
+  check('a page without the bundle hosts no reader', (await startMeetChatReader(page)) === false);
+  g.VexaBrowserUtils = saved;
+}
+
 console.log('\nPASS gmeet-chat-wiring: the bundled reader crosses new chat messages only, and only when asked to.');

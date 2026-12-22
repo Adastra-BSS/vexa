@@ -916,8 +916,10 @@ export async function startCaptureBridge(
   activity?: RemoteAudioActivityTap,
   /** Who-spoke-when, kept for the post-call transcription that names diarized voices from it. */
   timeline?: SpeakerTimeline,
-  /** listenChat: read the meeting chat (Teams, Google Meet) for the bot's chat commands - new
-   *  messages only, delivered through `onChat`. Off, nobody's chat is read. */
+  /** listenChat: read the Teams meeting chat for the bot's chat commands - new messages only,
+   *  delivered through `onChat`. Off, nobody's chat is read. The Meet reader delivers through
+   *  `onChat` too but is started later, once the chat panel has been opened (meet-chat-reader.ts);
+   *  it is torn down here with the rest. */
   options: { listenChat?: boolean; presence?: ParticipantPresence } = {},
 ): Promise<() => Promise<void>> {
   const mixed = isMixedLanePlatform(inv.platform);
@@ -1325,23 +1327,6 @@ export async function startCaptureBridge(
         }
       }
       return;
-    }
-    // The chat commands' reader on Meet. Started before the audio capture so a capture that fails
-    // to start still leaves the commands heard. Meet keeps rendered messages in the DOM whether or
-    // not the chat panel is open, so the reader needs no panel of its own.
-    if (listenChat && w.VexaBrowserUtils?.createGmeetChat && !w.__vexaGmeetChat) {
-      w.__vexaGmeetChat = w.VexaBrowserUtils.createGmeetChat({
-        skipExisting: true,
-        log: (m: string) => w.logBot?.('[GmeetChat] ' + m),
-        onMessage: (m: { sender: string; text: string }) => w.__vexaChatMessage?.(m.sender, m.text),
-      });
-      // Counts and ages only: what people write is never logged.
-      w.__vexaGmeetChatHealthTimer = (globalThis as any).setInterval(() => {
-        try {
-          const ch = w.__vexaGmeetChat?.health?.();
-          if (ch) w.logBot?.(`[GmeetChat] health rendered=${ch.rendered} seen=${ch.seen} last_new_s=${ch.lastNewMs === null ? 'none' : Math.round(ch.lastNewMs / 1000)}`);
-        } catch { /* observability must never break capture */ }
-      }, 30_000);
     }
     // gmeet lane: per-channel capture + glow attribution (the SAME module the extension runs).
     if (w.VexaBrowserUtils?.createGmeetCapture && !w.__vexaGmeetCapture) {

@@ -32,6 +32,8 @@ function setup(platform: string, env: Record<string, string> = TEXTS) {
     sendTeams: async (_page, text, options) => { calls.push(`teams:${text}:keepOpen=${Boolean(options?.keepOpen)}`); return { ok: true }; },
     sendMeet: async (_page, text) => { calls.push(`meet:${text}`); return { ok: true }; },
     openTeamsPane: async () => { calls.push('open-teams-pane'); return { ok: true }; },
+    loadMeetChat: async () => { calls.push('load-meet-chat'); return { ok: true }; },
+    startMeetReader: async () => { calls.push('start-meet-reader'); return true; },
     refreshTeamsPane: async () => { calls.push('refresh-teams-pane'); return { ok: true }; },
     nudgePointer: async (_page, step) => { calls.push(`nudge:${step}`); return true; },
   };
@@ -55,8 +57,12 @@ check('platforms: Teams and Google Meet hear the chat commands, the rest do not'
   check('meet: the commands are on when the help text is set', Boolean(chat.commands));
 
   await chat.afterAdmission?.post();
-  check('meet: the notice is posted through the Meet sender', calls[0] === 'meet:This meeting is recorded.', calls);
-  check('meet: listening needs no pane, so no Teams pane is opened', !calls.includes('open-teams-pane') && names().includes('chat_listening'), names());
+  check('meet: the notice is posted through the Meet sender', calls.includes('meet:This meeting is recorded.'), calls);
+  // Whatever the panel shows when it first opens was written before the bot listened: the reader
+  // starts on a page that already holds it, so none of it can be taken for a new command.
+  check('meet: the chat is loaded, then the reader starts, then the notice is posted',
+    calls.slice(0, 3).join(',') === 'load-meet-chat,start-meet-reader,meet:This meeting is recorded.', calls);
+  check('meet: no Teams pane is opened, and the bot says it listens', !calls.includes('open-teams-pane') && names().includes('chat_listening'), names());
   check('meet: the keepalive nudges the pointer and never reopens a pane',
     keepalives.length === 1 && keepalives[0].mode.nudge && !keepalives[0].mode.refresh, keepalives[0]?.mode);
   const keepaliveEvent = events.find((e) => e.event === 'chat_keepalive');
@@ -113,6 +119,49 @@ check('platforms: Teams and Google Meet hear the chat commands, the rest do not'
   check('teams: the leave notice is posted in the Teams chat', calls.some((c) => c.startsWith('teams:Nobody spoke, so I am leaving.')), calls);
 }
 
+// Vexa meeting 58 (2026-12-22): the notice failed, nothing had opened the Meet chat, and the bot
+// said it was listening while its reader saw no message for the whole meeting.
+{
+  const inv = { platform: 'google_meet', botName: 'Attend Notetaker', meeting_id: 58 } as unknown as Invocation;
+  const run = async (loads: boolean, noticeOk: boolean, readerStarts = true) => {
+    const calls: string[] = [];
+    const events: string[] = [];
+    const driver: MeetingChatDriver = {
+      sendTeams: async () => ({ ok: true }),
+      sendMeet: async () => { calls.push('notice'); return noticeOk ? { ok: true } : { ok: false, reason: 'error' }; },
+      openTeamsPane: async () => ({ ok: true }),
+      loadMeetChat: async () => { calls.push('load'); return loads ? { ok: true } : { ok: false, reason: 'error', detail: 'click timed out' }; },
+      startMeetReader: async () => { calls.push('reader'); return readerStarts; },
+      refreshTeamsPane: async () => ({ ok: true }),
+      nudgePointer: async () => true,
+    };
+    const chat = meetingChatFor(inv, TEXTS as NodeJS.ProcessEnv, {} as never, { leave: () => {}, discard: () => {} },
+      { driver, emit: (event) => { events.push(event); }, startKeepalive: () => () => {} });
+    await chat.afterAdmission?.post();
+    return { calls: calls.join(','), events };
+  };
+
+  const failedNotice = await run(true, false);
+  check('meet: a failed notice still leaves the bot listening, on a chat it loaded itself',
+    failedNotice.calls === 'load,reader,notice' && failedNotice.events.includes('join_notice_failed') && failedNotice.events.includes('chat_listening'), failedNotice);
+
+  // The notice is the second thing that opens the panel. The reader waits for it, so what the
+  // panel shows on that first opening is old to it as well.
+  const lateOpen = await run(false, true);
+  check('meet: a chat only the notice could open gets its reader after the notice',
+    lateOpen.calls === 'load,notice,reader' && lateOpen.events.includes('chat_listening'), lateOpen);
+
+  // No reader on a panel nobody opened: a later post would open it, and its first sight of the
+  // chat would turn everything in it into commands.
+  const closed = await run(false, false);
+  check('meet: a chat that nothing could open gets no reader and is chat_listen_failed',
+    closed.calls === 'load,notice' && closed.events.includes('chat_listen_failed') && !closed.events.includes('chat_listening'), closed);
+
+  const noReader = await run(true, true, false);
+  check('meet: a reader that could not be started is chat_listen_failed too',
+    noReader.events.includes('chat_listen_failed') && !noReader.events.includes('chat_listening'), noReader);
+}
+
 // A failed Teams pane is reported, as before.
 {
   const calls: string[] = [];
@@ -123,6 +172,8 @@ check('platforms: Teams and Google Meet hear the chat commands, the rest do not'
       sendTeams: async () => ({ ok: false, reason: 'chat_disabled' }),
       sendMeet: async () => ({ ok: true }),
       openTeamsPane: async () => { calls.push('open'); return { ok: false, reason: 'chat_disabled' }; },
+      loadMeetChat: async () => ({ ok: true }),
+      startMeetReader: async () => true,
       refreshTeamsPane: async () => ({ ok: true }),
       nudgePointer: async () => true,
     },
