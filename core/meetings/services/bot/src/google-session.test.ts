@@ -64,6 +64,14 @@ check('a session with no cookie list is refused', failureOf(encode({ origins: []
 }
 
 console.log('joinsSignedInToGoogle');
+// The sign-in cookie has to be Google's own: a domain that only ends in the same letters is not.
+check('a sign-in cookie of a domain that merely ends in google.com is refused',
+  failureOf(encode({ cookies: [cookie('SID', 'notgoogle.com')], origins: [] })) !== null);
+check('a sign-in cookie on google.com itself is accepted',
+  loadGoogleSession('google_meet', env(encode({ cookies: [cookie('SID', 'google.com')], origins: [] }))) !== null);
+check('so is one on a subdomain, whatever its case',
+  loadGoogleSession('google_meet', env(encode({ cookies: [cookie('SID', 'Accounts.Google.com')], origins: [] }))) !== null);
+
 check('a Meet bot with a session takes the signed-in lobby', joinsSignedInToGoogle('google_meet', env(SIGNED_IN)));
 check('a Meet bot without one takes the guest lobby', !joinsSignedInToGoogle('google_meet', env()));
 check('a Teams bot never does', !joinsSignedInToGoogle('teams', env(SIGNED_IN)));

@@ -74,7 +74,11 @@ export function loadGoogleSession(platform: Platform, env: NodeJS.ProcessEnv = p
     throw new GoogleSessionError('it has no cookie list', value.length);
   }
   const cookies = state.cookies as SessionCookie[];
-  const signedIn = cookies.some((c) => SIGN_IN_COOKIES.includes(c?.name) && String(c?.domain || '').endsWith('google.com'));
+  const signedIn = cookies.some((c) => {
+    // google.com or a subdomain of it: a bare suffix match would also take "notgoogle.com".
+    const domain = String(c?.domain || '').toLowerCase();
+    return SIGN_IN_COOKIES.includes(c?.name) && (domain === 'google.com' || domain.endsWith('.google.com'));
+  });
   if (!signedIn) {
     throw new GoogleSessionError(
       `it holds no Google sign-in cookie (${SIGN_IN_COOKIES.join(', ')}), so the account was not signed in when it was saved`,
