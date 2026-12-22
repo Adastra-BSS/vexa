@@ -77,8 +77,10 @@ export function createGmeetChat(opts: GmeetChatOptions): GmeetChat {
       const id = node.getAttribute('data-message-id');
       if (!id || seen.has(id)) continue;
       const text = ((node.querySelector(gmeetChatTextSelector) ?? node).textContent || '').trim();
-      // A row still rendering has no text yet: leave it unseen so the next scan reads it.
-      if (!text) continue;
+      // A row still rendering has no text yet: leave it unseen so the next scan reads it. Not on
+      // the silent scan: a row that was there before the reader started is old whatever its text
+      // does later, and must never be reported as new.
+      if (!text && !silent) continue;
       seen.add(id);
       lastNewAt = Date.now();
       if (silent) continue;

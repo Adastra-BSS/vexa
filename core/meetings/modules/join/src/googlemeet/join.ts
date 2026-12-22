@@ -192,8 +192,8 @@ async function visiblePageText(page: Page): Promise<string> {
 }
 
 /**
- * Write the lobby page's visible text to the log when a line is due (see waiting-page.ts). Returns
- * when the last line was written, for the next call.
+ * Say in the log what the lobby page shows when a line is due (see waiting-page.ts). Returns when
+ * the last line was written, for the next call.
  */
 async function logLobbyPage(page: Page, label: string, elapsedMs: number, lastLoggedMs: number | null): Promise<number | null> {
   if (!waitingPageLogDue(elapsedMs, lastLoggedMs)) return lastLoggedMs;
@@ -428,19 +428,47 @@ export function isOffTheMeeting(currentUrl: string, meetingUrl: string, pageText
 }
 
 /**
- * Run one guest join attempt, opening the meeting link again when it failed because the page was
+ * Whether the page is Google's sign-in page. A bot that joins signed in is only sent there when
+ * Google does not accept its session, so it is another host like the product page but not a
+ * refused load: no number of loads signs the bot in.
+ */
+export function isGoogleSignInPage(currentUrl: string): boolean {
+  try {
+    return new URL(currentUrl).host === "accounts.google.com";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Run one join attempt, opening the meeting link again when it failed because the page was
  * turned away from the meeting - at most `retries` more times. A failure on the meeting itself
  * (a lobby that never showed its button) is not retried, and the last failure is rethrown as is.
+ * `signedOut` is asked first, by a join that is meant to be signed in: when it says yes the join
+ * fails at once as signed out, a permanent outcome, and the link is not opened again.
  */
 export async function withMeetLinkRetry<T>(
   attempt: () => Promise<T>,
-  opts: { offTheMeeting: () => Promise<boolean>; reopen: () => Promise<void>; log: (m: string) => void; retries?: number }
+  opts: {
+    offTheMeeting: () => Promise<boolean>;
+    signedOut?: () => Promise<boolean>;
+    reopen: () => Promise<void>;
+    log: (m: string) => void;
+    retries?: number;
+  }
 ): Promise<T> {
   const retries = opts.retries ?? MEET_REDIRECT_RETRIES;
   for (let tried = 0; ; tried++) {
     try {
       return await attempt();
     } catch (e) {
+      let signedOut = false;
+      try { signedOut = (await opts.signedOut?.()) ?? false; } catch { /* unreadable page */ }
+      if (signedOut) {
+        throw new AuthSessionError(
+          "Google sent the signed-in bot to its sign-in page: the saved session is no longer accepted. Export it again and retry."
+        );
+      }
       // A page that cannot be read is not known to be off the meeting: the join's own error stands.
       let away = false;
       try { away = await opts.offTheMeeting(); } catch { /* unreadable page */ }
@@ -593,6 +621,7 @@ export async function joinGoogleMeeting(
   // and each load is judged on its own: either lobby is opened again when the page was turned away.
   const meetLinkRetry = {
     offTheMeeting: turnedAway,
+    signedOut: botConfig.authenticated ? async () => isGoogleSignInPage(page.url()) : undefined,
     reopen: async () => {
       await page.goto(navUrl, { waitUntil: "domcontentloaded" });
       await page.waitForTimeout(MEET_REDIRECT_SETTLE_MS);
@@ -653,7 +682,7 @@ export async function joinGoogleMeeting(
       );
     }
 
-    // What the lobby says at the click, the account it joins as included: the only trace of
+    // What the lobby shows at the click, and whether it shows an account: the only trace of
     // whether Google took the session once the pod is gone.
     log(describeLobbyPage("the join click", page.url(), await visiblePageText(page), 0));
     await clickHandle(ctaHandle, "authenticated_join");

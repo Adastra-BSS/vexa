@@ -15,8 +15,8 @@ import { AdmissionError } from "../shared/admission";
 import { describeWaitingPage, waitingPageLogDue } from "./waiting-page";
 
 /**
- * Write the page's visible text to the log when a line is due (see waiting-page.ts). Returns when
- * the last line was written, for the next call. A page that cannot be read is logged as empty.
+ * Say in the log what the page shows when a line is due (see waiting-page.ts). Returns when the
+ * last line was written, for the next call. A page that cannot be read is logged as empty.
  */
 async function logWaitingPage(page: Page, elapsedMs: number, lastLoggedMs: number | null): Promise<number | null> {
   if (!waitingPageLogDue(elapsedMs, lastLoggedMs)) return lastLoggedMs;

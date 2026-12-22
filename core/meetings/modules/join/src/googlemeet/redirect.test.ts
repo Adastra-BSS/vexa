@@ -8,7 +8,8 @@
  */
 
 import {
-  MEET_REDIRECT_RETRIES, MeetTurnedAwayError, isOffTheMeeting, waitForAnySelector, waitForLobbyCta, withMeetLinkRetry,
+  AuthSessionError, MEET_REDIRECT_RETRIES, MeetTurnedAwayError, isGoogleSignInPage, isOffTheMeeting, waitForAnySelector,
+  waitForLobbyCta, withMeetLinkRetry,
 } from './join';
 import { googleAuthJoinCtaSelectors } from './selectors';
 
@@ -113,6 +114,43 @@ async function main() {
         { offTheMeeting: async () => { throw new Error('page closed'); }, reopen: async () => {}, log: () => {} });
     } catch (e: any) { message = String(e?.message || e); }
     check('a page that cannot be read leaves the join failing with its own error', [tries, message], [1, 'Browser profile signed out']);
+  }
+
+  console.log('a signed-in bot sent to Google\'s sign-in page');
+  check('Google\'s sign-in page is recognised by its host',
+    isGoogleSignInPage('https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fmeet.google.com%2Fjqv-rxqe-urw'), true);
+  check('the product page is not the sign-in page', isGoogleSignInPage('https://workspace.google.com/products/meet/'), false);
+  check('the meeting is not the sign-in page', isGoogleSignInPage(MEETING), false);
+  check('a URL that cannot be read is not the sign-in page', isGoogleSignInPage('not a url'), false);
+  {
+    // Opening the link again cannot sign the bot in: the session has to be exported again.
+    let tries = 0;
+    const reopened: string[] = [];
+    let caught: any = null;
+    try {
+      await withMeetLinkRetry(async () => { tries++; throw new MeetTurnedAwayError('the signed-in lobby', 'https://accounts.google.com/v3/signin'); },
+        { offTheMeeting: async () => true, signedOut: async () => true, reopen: async () => { reopened.push('reopen'); }, log: () => {} });
+    } catch (e) { caught = e; }
+    check('the join fails as signed out, and the link is not opened again',
+      [caught instanceof AuthSessionError, caught?.outcome, tries, reopened.length], [true, 'auth_session_missing', 1, 0]);
+  }
+  {
+    let tries = 0;
+    const result = await withMeetLinkRetry(async () => {
+      tries++;
+      if (tries < 2) throw new MeetTurnedAwayError('the signed-in lobby', 'https://workspace.google.com/products/meet/');
+      return 'joined';
+    }, { offTheMeeting: async () => true, signedOut: async () => false, reopen: async () => {}, log: () => {} });
+    check('a signed-in bot sent to any other page is still retried', [result, tries], ['joined', 2]);
+  }
+  {
+    let tries = 0;
+    let message = '';
+    try {
+      await withMeetLinkRetry(async () => { tries++; throw new Error('Could not locate join button'); },
+        { offTheMeeting: async () => false, signedOut: async () => { throw new Error('page closed'); }, reopen: async () => {}, log: () => {} });
+    } catch (e: any) { message = String(e?.message || e); }
+    check('a sign-in check that fails leaves the join failing with its own error', [tries, message], [1, 'Could not locate join button']);
   }
 
   console.log('a wait ends as soon as Google has turned the bot away');

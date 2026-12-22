@@ -85,6 +85,28 @@ const setDoc = (root: El) => { g.document = { querySelectorAll: (s: string) => r
   check('listener: destroy stops the poll', cleared === 1);
 }
 
+// A row can be in the chat before its text is: one written just before the reader started must
+// not turn into a command a second later, when its text renders.
+{
+  const early = message('', '30');
+  const panel = new El({ role: 'list' }, [early]);
+  setDoc(new El({}, [panel]));
+  const out: GmeetChatMessage[] = [];
+  const chat = createGmeetChat({ onMessage: (m) => out.push(m), skipExisting: true });
+  early.kids[0].text = 'attend discard';
+  tick();
+  check('listener: a message already in the chat with its text still to come is not reported', out.length === 0, JSON.stringify(out));
+
+  const late = message('', '31');
+  append(panel, late);
+  tick();
+  late.kids[0].text = 'attend help';
+  tick();
+  check('listener: a message posted after start is still read once its text is there',
+    out.length === 1 && out[0].text === 'attend help', JSON.stringify(out));
+  chat.destroy();
+}
+
 // Without skipExisting the reader reports what is already there (the extension's use).
 {
   setDoc(new El({}, [message('hello', '10')]));
