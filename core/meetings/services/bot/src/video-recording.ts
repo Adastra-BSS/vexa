@@ -39,7 +39,33 @@ export function wantsVideoCapture(inv: Invocation, env: NodeJS.ProcessEnv = proc
  * Call from pipeline.start() (post-admission, so capture begins once the meeting is actually
  * rendering) and the returned stop from pipeline.stop().
  */
-export function startVideoRecording(inv: Invocation, log: (m: string) => void): () => Promise<void> {
+export interface VideoCapture {
+  start(): void;
+  stop(): Promise<unknown>;
+  cleanup(): Promise<unknown>;
+  getStartTime(): number;
+}
+
+export interface VideoUploader {
+  uploadChunk(
+    url: string, token: string, bytes: Buffer, seq: number, isFinal: boolean, format?: string, mediaType?: string, elapsedSeconds?: number,
+  ): Promise<unknown>;
+}
+
+export interface VideoRecordingOptions {
+  /** Whether the meeting was discarded (`attend discard`). From then on no fragment and no final
+   *  marker is uploaded: the fragments already sent are erased by meeting-api with the meeting. */
+  discarded?: () => boolean;
+  createCapture?: (opts: { meetingId: number; sessionUid: string; onSegment: (seq: number, absPath: string) => void }) => VideoCapture;
+  createUploader?: (meetingId: number, sessionUid: string) => VideoUploader;
+}
+
+export function startVideoRecording(inv: Invocation, log: (m: string) => void, options: VideoRecordingOptions = {}): () => Promise<void> {
+  const {
+    discarded = () => false,
+    createCapture = (opts) => new VideoRecordingService(opts),
+    createUploader = (id, uid) => new RecordingService(id, uid),
+  } = options;
   const meetingId = inv.meeting_id ?? 0;
   const sessionUid = inv.connectionId ?? inv.nativeMeetingId ?? 'session';
   const uploadUrl = inv.recordingUploadUrl;
@@ -47,12 +73,12 @@ export function startVideoRecording(inv: Invocation, log: (m: string) => void): 
 
   // A video recording shares the audio recording's session_uid on purpose: meeting-api keys the
   // MediaFile on (session_uid, media_type), so the two land as siblings of one Recording row.
-  const uploader = uploadUrl ? new RecordingService(meetingId, sessionUid) : null;
+  const uploader = uploadUrl ? createUploader(meetingId, sessionUid) : null;
   let queue: Promise<void> = Promise.resolve();
   let uploaded = 0;
   let lastSeq = -1;
 
-  let svc: VideoRecordingService | null = null;
+  let svc: VideoCapture | null = null;
   // Seconds of capture so far, from the CAPTURE's own clock. RecordingService derives this from
   // its own start(), which this path never calls - it borrows the service purely as an uploader -
   // so without passing it every video media file lands with a null duration, and nothing
@@ -63,13 +89,16 @@ export function startVideoRecording(inv: Invocation, log: (m: string) => void): 
   };
 
   try {
-    svc = new VideoRecordingService({
+    svc = createCapture({
       meetingId,
       sessionUid,
       onSegment: (seq, absPath) => {
         lastSeq = Math.max(lastSeq, seq);
         if (!uploader || !uploadUrl) return;
         queue = queue.then(async () => {
+          // Checked when the fragment's turn comes, not when it was queued: a discard also drops
+          // the fragments still waiting behind a slow upload.
+          if (discarded()) return;
           try {
             const bytes = await fs.promises.readFile(absPath);
             await uploader.uploadChunk(uploadUrl, token, bytes, seq, false, VIDEO_MEDIA_FORMAT, 'video', elapsedSeconds());
@@ -97,7 +126,9 @@ export function startVideoRecording(inv: Invocation, log: (m: string) => void): 
     try {
       await s.stop();   // flushes the tail fragment through onSegment
       await queue;      // drain the uploads those emitted
-      if (uploader && uploadUrl && uploaded > 0) {
+      if (discarded()) {
+        log(`video-rec: discarded (session ${sessionUid}) - nothing more uploaded`);
+      } else if (uploader && uploadUrl && uploaded > 0) {
         // The empty is_final chunk is the COMPLETED signal — the same convention the audio sink
         // uses. Sent only when something actually uploaded, so a capture that never produced a
         // fragment does not register an empty video media-file.

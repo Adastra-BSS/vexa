@@ -3,7 +3,7 @@
  *
  * Drives the REAL page-side bundle (dist/browser-utils.global.js) and the REAL startCaptureBridge
  * against a fake Playwright Page whose exposeFunction/evaluate run in-process, over a Teams-shaped
- * chat pane. With listenTeamsChat on, a message written after the bot started must cross to the
+ * chat pane. With listenChat on, a message written after the bot started must cross to the
  * Node-side chat sink, and the chat's history must not. With it off, no reader runs at all: a stack
  * without chat commands reads nobody's chat.
  *
@@ -88,14 +88,14 @@ const tick = () => { for (const cb of [...intervals]) cb(); };
   const chat: string[] = [];
   const stop = await startCaptureBridge(page, inv, pipeline, undefined, (s, t) => chat.push(`${s}: ${t}`));
   tick();
-  check('off: no chat reader runs without listenTeamsChat', !g.__vexaTeamsChat && chat.length === 0, JSON.stringify(chat));
+  check('off: no chat reader runs without listenChat', !g.__vexaTeamsChat && chat.length === 0, JSON.stringify(chat));
   await stop();
 }
 
 // On: only what is written after the bot started crosses.
 {
   const chat: string[] = [];
-  const stop = await startCaptureBridge(page, inv, pipeline, undefined, (s, t) => chat.push(`${s}: ${t}`), undefined, undefined, { listenTeamsChat: true });
+  const stop = await startCaptureBridge(page, inv, pipeline, undefined, (s, t) => chat.push(`${s}: ${t}`), undefined, undefined, { listenChat: true });
   tick();
   check('on: the chat history is not reported', chat.length === 0, JSON.stringify(chat));
   list.kids.push(message('Tom Hill', 'Attend: Leave', 'new-1'));

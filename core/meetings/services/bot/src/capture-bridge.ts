@@ -916,9 +916,9 @@ export async function startCaptureBridge(
   activity?: RemoteAudioActivityTap,
   /** Who-spoke-when, kept for the post-call transcription that names diarized voices from it. */
   timeline?: SpeakerTimeline,
-  /** listenTeamsChat: read the Teams meeting chat for the bot's chat commands - new messages only,
-   *  delivered through `onChat`. Off, nobody's chat is read. */
-  options: { listenTeamsChat?: boolean; presence?: ParticipantPresence } = {},
+  /** listenChat: read the meeting chat (Teams, Google Meet) for the bot's chat commands - new
+   *  messages only, delivered through `onChat`. Off, nobody's chat is read. */
+  options: { listenChat?: boolean; presence?: ParticipantPresence } = {},
 ): Promise<() => Promise<void>> {
   const mixed = isMixedLanePlatform(inv.platform);
   const jitsi = inv.platform === 'jitsi';
@@ -1013,7 +1013,7 @@ export async function startCaptureBridge(
   // ── Start the page-side capture (VexaBrowserUtils preferred; production inline fallback). ──
   // The body of this callback runs IN THE BROWSER (Playwright serializes it); DOM globals are
   // reached via globalThis (this file type-checks against the Node lib — no DOM types here).
-  await page.evaluate(async ({ isMixed, isJitsi, isTeams, isZoom, botName, mainAudioGraceMs, mainAudioSilenceMs, mainAudioEnergyRms, listenTeamsChat, renderedStreamsKey }) => {
+  await page.evaluate(async ({ isMixed, isJitsi, isTeams, isZoom, botName, mainAudioGraceMs, mainAudioSilenceMs, mainAudioEnergyRms, listenChat, renderedStreamsKey }) => {
     const w = (globalThis as any) as Record<string, any>;
     if (isMixed) {
       // Zoom/Teams: installRemoteAudioHook (installed pre-nav) mirrors each remote WebRTC audio
@@ -1278,7 +1278,7 @@ export async function startCaptureBridge(
         // The chat commands' reader. History is skipped: only what is written after the bot started
         // can be a command to it. The pane must be open for messages to be in the DOM; the
         // composition root keeps it open.
-        if (listenTeamsChat && w.VexaBrowserUtils?.createTeamsChat && !w.__vexaTeamsChat) {
+        if (listenChat && w.VexaBrowserUtils?.createTeamsChat && !w.__vexaTeamsChat) {
           w.__vexaTeamsChat = w.VexaBrowserUtils.createTeamsChat({
             skipExisting: true,
             onMessage: (m: { sender: string; text: string; sentAt?: string }) => w.__vexaChatMessage?.(m.sender, m.text, m.sentAt),
@@ -1326,6 +1326,23 @@ export async function startCaptureBridge(
       }
       return;
     }
+    // The chat commands' reader on Meet. Started before the audio capture so a capture that fails
+    // to start still leaves the commands heard. Meet keeps rendered messages in the DOM whether or
+    // not the chat panel is open, so the reader needs no panel of its own.
+    if (listenChat && w.VexaBrowserUtils?.createGmeetChat && !w.__vexaGmeetChat) {
+      w.__vexaGmeetChat = w.VexaBrowserUtils.createGmeetChat({
+        skipExisting: true,
+        log: (m: string) => w.logBot?.('[GmeetChat] ' + m),
+        onMessage: (m: { sender: string; text: string }) => w.__vexaChatMessage?.(m.sender, m.text),
+      });
+      // Counts and ages only: what people write is never logged.
+      w.__vexaGmeetChatHealthTimer = (globalThis as any).setInterval(() => {
+        try {
+          const ch = w.__vexaGmeetChat?.health?.();
+          if (ch) w.logBot?.(`[GmeetChat] health rendered=${ch.rendered} seen=${ch.seen} last_new_s=${ch.lastNewMs === null ? 'none' : Math.round(ch.lastNewMs / 1000)}`);
+        } catch { /* observability must never break capture */ }
+      }, 30_000);
+    }
     // gmeet lane: per-channel capture + glow attribution (the SAME module the extension runs).
     if (w.VexaBrowserUtils?.createGmeetCapture && !w.__vexaGmeetCapture) {
       w.__vexaGmeetSpeakers = w.__vexaGmeetSpeakers
@@ -1347,7 +1364,7 @@ export async function startCaptureBridge(
     }
   }, { isMixed: mixed, isJitsi: jitsi, isTeams: inv.platform === 'teams', isZoom: inv.platform === 'zoom', botName: inv.botName,
       renderedStreamsKey: RENDERED_STREAMS_KEY,
-      listenTeamsChat: Boolean(options.listenTeamsChat),
+      listenChat: Boolean(options.listenChat),
       // How long the Teams lane waits for the server mix before capturing every track instead.
       mainAudioGraceMs: Number(process.env.VEXA_TEAMS_MAIN_AUDIO_GRACE_MS || 15000),
       // How long a PICKED mix may stay wholly silent before the lane abandons it for every track.
@@ -1386,6 +1403,8 @@ export async function startCaptureBridge(
       try { w.__vexaJitsiSpeakers?.destroy?.(); w.__vexaJitsiSpeakers = null; } catch { /* best-effort */ }
       try { w.__vexaJitsiChat?.destroy?.(); w.__vexaJitsiChat = null; } catch { /* best-effort */ }
       try { w.__vexaTeamsChat?.destroy?.(); w.__vexaTeamsChat = null; } catch { /* best-effort */ }
+      try { if (w.__vexaGmeetChatHealthTimer) { (globalThis as any).clearInterval(w.__vexaGmeetChatHealthTimer); w.__vexaGmeetChatHealthTimer = null; } } catch { /* */ }
+      try { w.__vexaGmeetChat?.destroy?.(); w.__vexaGmeetChat = null; } catch { /* best-effort */ }
       try { w.__vexaZoomSpeakers?.destroy?.(); w.__vexaZoomSpeakers = null; } catch { /* best-effort */ }
       try { if (w.__vexaMixRescan) { (globalThis as any).clearInterval(w.__vexaMixRescan); w.__vexaMixRescan = null; } } catch { /* */ }
       try { if (w.__vexaMixedCapture && typeof w.__vexaMixedCapture.stop === 'function') w.__vexaMixedCapture.stop(); } catch { /* best-effort */ }

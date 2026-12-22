@@ -68,6 +68,7 @@ import {
   pickBoundName,
   GmeetChannelBinder,
   createPcmCaptureNode,
+  createGmeetChat,
 } from ${JSON.stringify(GMEET)};
 import {
   createMixedAudioCapture,
@@ -101,6 +102,7 @@ const VexaBrowserUtils = {
   pickBoundName,
   GmeetChannelBinder,
   createPcmCaptureNode,
+  createGmeetChat,           // capture-bridge.ts: the chat reader behind the bot's chat commands on Meet (listenChat)
   // ── mixed lane (zoom/teams single combined stream) ──
   createMixedAudioCapture,   // capture-bridge.ts: w.VexaBrowserUtils.createMixedAudioCapture
   installRemoteAudioHook,
@@ -116,7 +118,7 @@ const VexaBrowserUtils = {
   // ── teams lane (voice-level "blue-square" outline → speaker hints) ──
   createTeamsSpeakers,       // capture-bridge.ts: w.VexaBrowserUtils.createTeamsSpeakers
   createTeamsCaptions,       // capture-bridge.ts: w.VexaBrowserUtils.createTeamsCaptions (live CC → diagnostics)
-  createTeamsChat,           // capture-bridge.ts: the chat reader behind the bot's chat commands (listenTeamsChat)
+  createTeamsChat,           // capture-bridge.ts: the chat reader behind the bot's chat commands (listenChat)
   // ── zoom lane (active-speaker DOM watcher → 'dom-active' naming hints) ──
   createZoomSpeakers,        // capture-bridge.ts: w.VexaBrowserUtils.createZoomSpeakers
 };
