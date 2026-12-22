@@ -51,6 +51,13 @@
       "artifact": "vexaai/vexa-lite",
       "how": "source-build from the pinned git tag 8.1.9 (deploy/lite/Dockerfile.lite valkey-builder stage); valkey-server + valkey-cli copied into the final image, COPYING preserved at /usr/local/share/valkey/LICENSE",
       "reason": "XAUTOCLAIM parity with compose/helm and off BOTH jammy apt's stale Redis 6.0.16 (no XAUTOCLAIM) and source-available Redis ≥7.4 (RSALv2/SSPLv1). BSD-3 is Category A — clean to redistribute (#653)."
+    },
+    {
+      "name": "chromium",
+      "license": "BSD-3-Clause",
+      "artifact": "vexaai/vexa-bot",
+      "how": "Debian trixie's chromium package and the libraries it needs, pinned by version and copied into the bot image (core/meetings/services/bot/Dockerfile acs-chromium stage)",
+      "reason": "The browser that Teams meetings joined through Azure Communication Services run in. Chromium is BSD-3-Clause; its bundled third-party parts and the copied Debian libraries keep their own licences, as apt packages in the image already do."
     }
   ]
 }

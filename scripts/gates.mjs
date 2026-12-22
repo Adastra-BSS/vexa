@@ -386,13 +386,23 @@ function gateLicenses() {
   if (!raw.trim()) { console.log("  ✓ gate:licenses — no resolved deps yet (green-on-empty)"); return true; }
   let data; try { data = JSON.parse(raw); } catch { return fail(["`pnpm licenses list --json` returned non-JSON — run `pnpm install` first"]); }
   const exFile = join(ROOT, "license-exceptions.json");
-  const exceptions = existsSync(exFile) ? (JSON.parse(readFileSync(exFile, "utf8")).categoryB || []) : [];
+  if (data.error) return fail([`pnpm could not list the licences: ${data.error.message || data.error.code}`]);
+  const exceptionFile = existsSync(exFile) ? JSON.parse(readFileSync(exFile, "utf8")) : {};
+  const exceptions = exceptionFile.categoryB || [];
+  // One exact package at exact versions, never a prefix or a licence class: a new version of a
+  // proprietary package may come with new terms, so it has to be reviewed again.
+  const proprietary = exceptionFile.proprietary || [];
+  const allowedProprietary = (p) => proprietary.some((e) => e.package === p.name && p.versions?.length && p.versions.every((v) => v === e.version));
   const excepted = (name) => exceptions.some((e) => name === e.package || name.startsWith(e.package));
   const bad = [], flagged = [];
-  for (const [lic, pkgs] of Object.entries(data)) {
-    const names = pkgs.map((p) => p.name);
+  const named = [];
+  for (const [lic, all] of Object.entries(data)) {
     const cat = classifyLicense(lic);
     if (cat === "A") continue;
+    const pkgs = cat === "B" ? all : all.filter((p) => !allowedProprietary(p));
+    named.push(...all.filter((p) => !pkgs.includes(p)).map((p) => `${p.name}@${p.versions.join(",")}`));
+    if (!pkgs.length) continue;
+    const names = pkgs.map((p) => p.name);
     if (cat === "B") {
       const unlisted = names.filter((n) => !excepted(n));
       if (unlisted.length) bad.push(`Cat-B ${lic} needs an entry in license-exceptions.json: ${unlisted.join(", ")}`);
@@ -404,7 +414,7 @@ function gateLicenses() {
   }
   if (bad.length) return fail(bad);
   const total = Object.values(data).reduce((n, p) => n + p.length, 0);
-  console.log(`  ✓ gate:licenses — ${total} deps OSS-clean (Cat A${flagged.length ? `; ${flagged.length} Cat-B by exception: ${flagged.join("; ")}` : ""})`);
+  console.log(`  ✓ gate:licenses — ${total} deps OSS-clean (Cat A${flagged.length ? `; ${flagged.length} Cat-B by exception: ${flagged.join("; ")}` : ""}${named.length ? `; proprietary by named exception: ${named.join(", ")}` : ""})`);
   return true;
 }
 
