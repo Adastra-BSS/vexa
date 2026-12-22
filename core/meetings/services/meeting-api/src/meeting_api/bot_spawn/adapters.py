@@ -676,8 +676,7 @@ class SqlAlchemyMeetingRepo:
         from ..sessions.models import Meeting
 
         async with self._session_factory() as db:
-            # The key test is served by the GIN index on data, so the pass stays cheap however many
-            # ended meetings there are.
+            # The key is removed once its user is deleted, so few rows match however many meetings ended.
             return list((await db.execute(
                 select(Meeting.id)
                 .where(Meeting.data.has_key("acs_user_id"), Meeting.status.in_(("completed", "failed")))
