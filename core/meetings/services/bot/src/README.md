@@ -10,6 +10,7 @@ types; transports are adapters wired at the composition root.
 | `index.ts` | **composition root** — validates config, creates the meeting client, wires the REAL adapters, runs the orchestrator, exits. Speak acts are tee'd to a voice handler (orchestrator core untouched). The container entrypoint (`main`). |
 | `config.ts` | `invocation.v1` boot config — parse + ajv-validate `VEXA_BOT_CONFIG`, fail-fast (P14). Exports the typed `Invocation`. |
 | `meeting-client.ts` | **the meeting client seam** - one client per platform and, on Teams, per `BOT_TEAMS_JOIN_PATH` (`web_client`, the default, or `acs`). It holds the join driver, the chat, the capture source and the shutdown. No path falls back to another. |
+| `acs-client.ts` | the `acs` client: what it refuses, its credential from meeting-api, the hold until the join time, over [`@vexa/acs-join`](../../../modules/acs-join/). Also `BOT_MODE=acs_check`. |
 | `meeting-chat.ts` | the join notice, chat commands and leave notices over whichever `MeetingChat` the client has. |
 | `ports.ts` | the port interfaces the core depends on: `JoinDriver · MeetingChat · Pipeline · TranscriptSink · LifecycleSink · ActsSource · RecordingSink`. Pure (no transport types). |
 | `test-doubles.ts` | shared L2 port doubles (`noopAloneness`, `noopActs`, `noopPipeline`, …) — one export site for every orchestrator construction in tests. |

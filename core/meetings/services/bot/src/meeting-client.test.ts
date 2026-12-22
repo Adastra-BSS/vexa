@@ -98,14 +98,14 @@ async function main(): Promise<void> {
     check('path: an unknown value is refused by name', error.includes('BOT_TEAMS_JOIN_PATH') && error.includes('teams_app'), error);
   }
 
-  // Teams on ACS ends before anything is launched, and nothing else is started in its place.
+  // Teams on ACS gets the ACS client (acs-client.test.ts), never the web client's browser.
   {
-    const { client, calls, inv: i } = await clientFor('teams', 'acs');
-    const terminal = await runMeeting(i, client, 'acs');
-    check('acs: the bot ends failed with acs_join_unavailable', terminal.status === 'failed' && terminal.reason === 'acs_join_unavailable', JSON.stringify(terminal));
-    check('acs: the terminal event names the path', terminal.join_path === 'acs', JSON.stringify(terminal));
-    await client.close();
-    check('acs: no browser, no web client join', calls.length === 0, JSON.stringify(calls));
+    const browser = fakeBrowser();
+    let refusal = '';
+    await createMeetingClient(inv('teams'), 'acs', { env: CHAT_ENV, engine: fakeEngine(browser.calls), chatListening: false, parts: browser.parts })
+      .catch((e) => { refusal = String(e); });
+    check('acs: Teams is built by the ACS client', refusal.includes('acs_unsupported'), refusal);
+    check('acs: no web client browser is launched', browser.calls.length === 0, JSON.stringify(browser.calls));
   }
 
   // Google Meet does not know the setting.
@@ -156,7 +156,7 @@ async function main(): Promise<void> {
   {
     const { client, calls, seen, inv: i } = await clientFor('teams', 'web_client');
     const heard: string[] = [];
-    const chat = meetingChatFor(i, CHAT_ENV, client.chat, { leave: () => heard.push('leave'), discard: () => heard.push('discard') });
+    const chat = meetingChatFor(i, CHAT_ENV, client.chat, { leave: () => heard.push('leave'), discardRequested() { /* */ }, discard: () => heard.push('discard') });
     await client.capture.start(sinks({ onChat: (sender, text) => { void chat.commands?.handle({ sender, text }); } }));
     check('teams chat: the bridge reads it', seen.bridgeOptions?.listenTeamsChat === true, JSON.stringify(seen.bridgeOptions));
     await chat.afterAdmission?.post();
@@ -171,7 +171,7 @@ async function main(): Promise<void> {
   {
     const env = { BOT_JOIN_NOTICE: 'recorded' };
     const { client, seen, inv: i } = await clientFor('teams', 'web_client', env);
-    const chat = meetingChatFor(i, env, client.chat, { leave() { /* */ }, discard() { /* */ } });
+    const chat = meetingChatFor(i, env, client.chat, { leave() { /* */ }, discardRequested() { /* */ }, discard() { /* */ } });
     await client.capture.start(sinks());
     await chat.afterAdmission?.post();
     check('teams chat, commands off: nobody reads it and the pane is not kept open', !chat.commands && seen.bridgeOptions?.listenTeamsChat === false && seen.keepOpen === false, JSON.stringify(seen));
@@ -180,7 +180,7 @@ async function main(): Promise<void> {
   // The other platforms: Meet gets the notice, Zoom has no chat to write to.
   {
     const { client, calls, inv: i } = await clientFor('google_meet', 'web_client');
-    const chat = meetingChatFor(i, CHAT_ENV, client.chat, { leave() { /* */ }, discard() { /* */ } });
+    const chat = meetingChatFor(i, CHAT_ENV, client.chat, { leave() { /* */ }, discardRequested() { /* */ }, discard() { /* */ } });
     await chat.afterAdmission?.post();
     check('meet chat: the notice goes out, commands stay off', calls.includes('meet:recorded') && !chat.commands, calls.join());
     await chat.leaveNotice('quiet');

@@ -31,13 +31,14 @@ export function meetingChatFor(
   inv: Invocation,
   env: NodeJS.ProcessEnv,
   chat: MeetingChat,
-  controls: { leave: () => void; discard: () => void },
+  controls: { leave: () => void; discardRequested: () => void; discard: () => void },
 ): BotMeetingChat {
   const send = (text: string) => chat.post(text);
   const notice = createJoinNotice({ text: resolveJoinNotice(env), meetingId: inv.meeting_id, send });
   const commands = listensToChat(inv, env)
     ? createChatCommands({
-      texts: resolveChatCommandTexts(env), botName: inv.botName, send, onLeave: controls.leave, onDiscard: controls.discard, meetingId: inv.meeting_id,
+      texts: resolveChatCommandTexts(env), botName: inv.botName, send, onLeave: controls.leave,
+      onDiscardRequested: controls.discardRequested, onDiscard: controls.discard, meetingId: inv.meeting_id,
     })
     : undefined;
   const leaveTexts = resolveLeaveNoticeTexts(env);

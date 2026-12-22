@@ -48,6 +48,9 @@ export interface RosterReport {
   named: number;
   /** …of which the name reads as another meeting bot. */
   bots: number;
+  /** The report comes from a participant list that never holds the bot, so an unnamed entry in it is
+   *  somebody. */
+  selfExcluded?: boolean;
 }
 
 /** Nobody left but bots. Alone, Teams renders the bot's own avatar without a name label, which the
@@ -56,7 +59,7 @@ export interface RosterReport {
 export function isEmptyRoom(report: RosterReport): boolean {
   const namedHumans = report.named - report.bots;
   const unnamed = report.participants - report.named;
-  return namedHumans <= 0 && unnamed <= 1;
+  return namedHumans <= 0 && unnamed <= (report.selfExcluded ? 0 : 1);
 }
 
 export interface RemoteAudioActivitySource {

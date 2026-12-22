@@ -32,7 +32,7 @@ function makeStubBin(root: string): string {
   mkdirSync(bin, { recursive: true });
   for (const name of ['Xvfb', 'fluxbox', 'pulseaudio', 'pactl']) {
     const p = join(bin, name);
-    writeFileSync(p, '#!/bin/sh\nexit 0\n');
+    writeFileSync(p, `#!/bin/sh\necho 'DESKTOP-${name}'\nexit 0\n`);
     chmodSync(p, 0o755);
   }
   return bin;
@@ -41,7 +41,7 @@ function makeStubBin(root: string): string {
 interface RunResult { code: number | null; stdout: string; }
 
 /** Run the real entrypoint.sh with a stub worker; optionally SIGTERM the LEADER (docker-style). */
-function runEntrypoint(workerJs: string, opts: { sigtermAfterMs?: number } = {}): Promise<RunResult> {
+function runEntrypoint(workerJs: string, opts: { sigtermAfterMs?: number; env?: Record<string, string> } = {}): Promise<RunResult> {
   const root = mkdtempSync(join(tmpdir(), 'bot-entrypoint-'));
   const bin = makeStubBin(root);
   const appDir = join(root, 'app');
@@ -55,6 +55,7 @@ function runEntrypoint(workerJs: string, opts: { sigtermAfterMs?: number } = {})
       BOT_APP_DIR: appDir,
       BOT_WORKER_ENTRY: 'worker.cjs',
       DISPLAY: ':99',
+      ...opts.env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true, // its own process group — SIGTERM hits ONLY the leader, like docker's PID 1
@@ -111,6 +112,12 @@ const main = async () => {
     const r = await runEntrypoint(PLAIN_EXIT_WORKER);
     check('a normal worker exit propagates its code unchanged', r.code === 7, `exit=${r.code}`);
     check('exit breadcrumb carries the code', r.stdout.includes('worker exited with code 7'), r.stdout.slice(-400));
+  }
+  // Xvfb logs to a file of its own; the sound server's commands are the ones seen here.
+  for (const [platform, path, desktop] of [['teams', 'acs', false], ['google_meet', 'acs', true], ['teams', 'web_client', true]] as const) {
+    const r = await runEntrypoint(PLAIN_EXIT_WORKER, { env: { BOT_TEAMS_JOIN_PATH: path, VEXA_BOT_CONFIG: JSON.stringify({ platform, botName: 'x' }) } });
+    check(`${platform} on ${path}: ${desktop ? 'a desktop is started' : 'no display, no sound server'}`,
+      r.stdout.includes('DESKTOP-pactl') === desktop && r.stdout.includes('Starting Xvfb') === desktop && r.code === 7, r.stdout.slice(-400));
   }
 };
 

@@ -13,6 +13,7 @@ decision; Attend only sets the numbers it runs with and keeps a crash backstop.
 | P8 | Active phase reached its cap | 12 h | yes | `max_bot_time_exceeded` | none |
 | P4 | The call ended under the bot (host ended it) | immediate | none | `evicted` | none, `removal_kind: ended` |
 | P4a | The call dropped under the bot with no ending text: hangup button gone, roster empty and no remote audio, for 30 s (`BOT_CALL_LOST_WINDOW_MS`, 0 disables); or the page closed | 30 s | none | `evicted` | none, `removal_kind: connection_lost` |
+| P4b | The ACS call ended with a code of its own (Teams over ACS): the code decides between P4, P4a and P5; an unknown code is a normal end only when nobody but bots was there and nothing was heard for 30 s, a lost connection otherwise | immediate | none | `evicted` | none, `removal_kind` by code |
 | P5 | A participant removed the bot | immediate | none | `evicted` | none, `removal_kind: removed_by_participant` |
 | P9 | `attend leave` or `attend discard` in the chat | immediate | the existing reply | `stopped` (discard also sets `discarded`) | none |
 | P7 | Never admitted (lobby timeout) | 15 min | none | `awaiting_admission_timeout` | none |

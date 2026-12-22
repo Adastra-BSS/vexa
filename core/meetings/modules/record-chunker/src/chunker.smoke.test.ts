@@ -72,10 +72,7 @@ async function main() {
   const body1 = new Uint8Array([9, 8, 7]);
   mr.emit(body0);
   mr.emit(body1);
-  // let the async ondataavailable handlers settle
-  await new Promise((r) => setTimeout(r, 10));
-
-  await chunker.stop(); // → onstop → final chunk
+  await chunker.stop(); // → onstop → final chunk, after the bodies still being encoded
 
   // ── assertions ────────────────────────────────────────────────────────────────
   const fails: string[] = [];

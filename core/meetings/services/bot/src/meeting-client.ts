@@ -11,6 +11,7 @@
 import {
   nudgeTeamsPointer, openTeamsChatPane, refreshTeamsChatPane, sendGoogleMeetChatMessage, sendTeamsChatMessage,
 } from '@vexa/join';
+import { createAcsClient, type AcsParts } from './acs-client.js';
 import type { RemoteAudioActivityTap } from './aloneness.js';
 import { createSpeakController, launchBrowser, startCaptureBridge, startRecording, type BrowserSession, type SpeakController } from './capture-bridge.js';
 import { resolveChatKeepalive, startChatKeepalive } from './chat-keepalive.js';
@@ -28,9 +29,6 @@ import { botEvent } from './telemetry.js';
 import { startVideoRecording, wantsVideoCapture } from './video-recording.js';
 
 export const TEAMS_JOIN_PATH_ENV = 'BOT_TEAMS_JOIN_PATH';
-
-/** Why a bot on the ACS path ends before it launches anything: this build has no ACS client. */
-export const ACS_JOIN_UNAVAILABLE = 'acs_join_unavailable';
 
 /** The deployment's Teams join path; unset or blank is the web client. An unknown value throws: a
  *  bot that quietly took another path than the one configured could not be told from a correct one. */
@@ -67,6 +65,8 @@ export interface MeetingClient {
   capture: CaptureSource;
   /** Speaking into the meeting; absent on a client that cannot. */
   voice?: SpeakController;
+  /** Billed time in the call so far, for a client whose join is billed by it. */
+  seatSeconds?(): number | undefined;
   /** Release the browser. Never throws. */
   close(): Promise<void>;
 }
@@ -108,6 +108,7 @@ export interface MeetingClientDeps {
   /** The raw-signal tape, when it is recorded. */
   telemetry?: TelemetrySink;
   parts?: Partial<BrowserParts>;
+  acsParts?: Partial<AcsParts>;
 }
 
 /**
@@ -115,7 +116,7 @@ export interface MeetingClientDeps {
  * launched; the caller then runs on `unavailableMeetingClient`, so the bot still reports its end.
  */
 export async function createMeetingClient(inv: Invocation, path: TeamsJoinPath, deps: MeetingClientDeps): Promise<MeetingClient> {
-  if (inv.platform === 'teams' && path === 'acs') return unavailableMeetingClient(ACS_JOIN_UNAVAILABLE);
+  if (inv.platform === 'teams' && path === 'acs') return createAcsClient(inv, deps.env, deps.acsParts);
   return createWebMeetingClient(inv, deps);
 }
 

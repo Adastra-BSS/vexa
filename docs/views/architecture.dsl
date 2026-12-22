@@ -5,6 +5,7 @@ system meetings  # capture → transcribe → record; owns the raw transcript
   service desktop
   service meeting-api
   service mcp
+  module acs-join
   module buffer
   module capture-codec
   module gmeet-capture

@@ -14,6 +14,7 @@
 export {
   createTeamsSpeakers,
   extractTeamsSpeakerName,
+  isBotDisplayName,
   isTeamsDisplayNameCandidate,
   isSelfParticipantSurface,
   teamsNameFromStream,

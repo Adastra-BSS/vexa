@@ -72,6 +72,8 @@ export class MediaRecorderChunker implements RecordingTap {
   private pending: Blob[] = [];
   private resolveFinalChunk: (() => void) | null = null;
   private mimeType = "audio/webm";
+  /** Settles once every chunk produced so far was handed over; never rejects. */
+  private delivered: Promise<unknown> = Promise.resolve();
   /**
    * The webm EBML init segment retained from the FIRST self-describing blob (chunk 0:
    * `1a 45 df a3` EBML + Segment + Tracks + first Cluster). Held so it can be re-attached to a
@@ -132,7 +134,7 @@ export class MediaRecorderChunker implements RecordingTap {
     // t=0 of the master — listeners align segment timestamps to audio origin.
     recorder.onstart = () => { try { this.opts.onStarted?.(); } catch { /* */ } };
 
-    recorder.ondataavailable = async (event: BlobEvent) => {
+    const deliver = async (event: BlobEvent): Promise<void> => {
       if (!(event.data && event.data.size > 0)) {
         blog("[record-chunker] dataavailable fired with empty data (skipping)");
         return;
@@ -202,10 +204,14 @@ export class MediaRecorderChunker implements RecordingTap {
         blog(`[record-chunker] chunk ${seq} encode FAILED: ${err?.message || err}; spliced`);
       }
     };
+    recorder.ondataavailable = (event: BlobEvent) => { this.delivered = Promise.all([this.delivered, deliver(event)]); };
 
     recorder.onstop = async () => {
       // Final chunk (empty body OK — server treats isFinal=true as the COMPLETED signal).
       try {
+        // The browser fires the last dataavailable just before this, and that chunk is still being
+        // encoded: the final one must not overtake it.
+        await this.delivered;
         const finalSeq = this.chunkSeq;
         this.chunkSeq = finalSeq + 1;
         await this.opts.onChunk({ base64: "", chunkSeq: finalSeq, isFinal: true, mimeType: this.mimeType });

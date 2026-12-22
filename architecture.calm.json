@@ -285,6 +285,17 @@
    ]
   },
   {
+   "unique-id": "acs-join",
+   "node-type": "module",
+   "name": "acs-join",
+   "description": "acs-join — atomic module in meetings",
+   "metadata": [
+    {
+     "path": "core/meetings/modules/acs-join"
+    }
+   ]
+  },
+  {
    "unique-id": "buffer",
    "node-type": "module",
    "name": "buffer",
@@ -1335,6 +1346,7 @@
       "desktop",
       "meeting-api",
       "mcp",
+      "acs-join",
       "buffer",
       "capture-codec",
       "gmeet-capture",

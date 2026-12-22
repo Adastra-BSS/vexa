@@ -256,10 +256,14 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
   // also after another signal has ended the active phase; past that the recording may be closed.
   let discarded: NonNullable<LifecycleEvent['discarded']> | null = null;
   let chatEnded = false;
-  function discard(trigger: 'command', reason: CompletionReason = 'stopped'): void {
+  function markDiscarded(trigger: 'command'): void {
     if (discarded || chatEnded) return;
     discarded = { at: eventTime(), trigger };
     deps.recording?.abort?.(recordingKey);
+  }
+  function discard(trigger: 'command', reason: CompletionReason = 'stopped'): void {
+    if (discarded || chatEnded) return;
+    markDiscarded(trigger);
     stop(reason);
   }
 
@@ -471,5 +475,5 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
     return discarded !== null;
   }
 
-  return { run, handle, stop, discard, isDiscarded };
+  return { run, handle, stop, discard, markDiscarded, isDiscarded };
 }

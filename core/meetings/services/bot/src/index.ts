@@ -32,6 +32,7 @@ import { createOrchestrator } from './orchestrator.js';
 import { createHttpLifecycleSink } from './adapters/lifecycle-http.js';
 import { createRedisTranscriptSink, redisClientFrom } from './adapters/transcript-redis.js';
 import { createRedisActsSource, redisActsClientFrom } from './adapters/acts-redis.js';
+import { runAcsCheck } from './acs-client.js';
 import { createMeetingClient, resolveTeamsJoinPath, unavailableMeetingClient, type MeetingClient } from './meeting-client.js';
 import { listensToChat, meetingChatFor } from './meeting-chat.js';
 import { createBotPipeline, createTranscribe } from './pipeline.js';
@@ -160,6 +161,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     throw e;
   }
 
+  if (env.BOT_MODE === 'acs_check') return (await runAcsCheck(inv, env)).verdict === 'pass' ? 0 : 1;
+
   // ── build the LIVE transports → the pure orchestrator ──
   const meetingId = meetingChannelId(inv);
 
@@ -283,7 +286,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   // orchestrator (built below; these only run once the meeting is active).
   const { afterAdmission, commands, leaveNotice } = meetingChatFor(inv, env, client.chat, {
     leave: () => orchestrator.stop('stopped'),
-    discard: () => orchestrator.discard('command'),
+    discardRequested: () => orchestrator.markDiscarded('command'),
+    discard: () => orchestrator.stop('stopped'),
   });
   // Teams chat feeds the commands and nothing else - never the transcript. Jitsi chat is still
   // published as transcript `chat` segments.
@@ -361,9 +365,12 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       const timeline = speakerTimeline.snapshot();
       const attendance = presence.snapshot();
       const aloneRule = aloneness.firedRule();
-      return faults || timeline.speaker_events || attendance.participants || aloneRule
-        ? { ...(faults ?? {}), ...timeline, ...attendance, ...(aloneRule ? { alone_rule: aloneRule } : {}) }
-        : undefined;
+      const seatSeconds = client.seatSeconds?.();
+      return {
+        ...(faults ?? {}), ...timeline, ...attendance,
+        ...(aloneRule ? { alone_rule: aloneRule } : {}),
+        ...(seatSeconds !== undefined ? { acs_seat_s: seatSeconds } : {}),
+      };
     },
   });
 

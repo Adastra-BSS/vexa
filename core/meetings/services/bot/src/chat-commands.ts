@@ -40,6 +40,9 @@ export interface ChatCommandsOptions {
   botName: string;
   send: (text: string) => Promise<NoticeSendResult>;
   onLeave: () => void;
+  /** A discard was asked for: nothing recorded may go out from here on, whatever becomes of the reply. */
+  onDiscardRequested?: () => void;
+  /** The discard was answered: end the bot's stay. */
   onDiscard: () => void;
   meetingId?: string | number;
   emit?: (event: string, fields?: Record<string, unknown>) => void;
@@ -82,11 +85,11 @@ export function serializeSends<R>(send: (text: string) => Promise<R>, run = seri
 
 /** The commands, or undefined when the help text is empty (commands off). */
 export function createChatCommands(opts: ChatCommandsOptions): ChatCommands | undefined {
-  const { texts, send, onLeave, onDiscard, meetingId, emit = botEvent, now = Date.now } = opts;
+  const { texts, send, onLeave, onDiscardRequested, onDiscard, meetingId, emit = botEvent, now = Date.now } = opts;
   const { replyTimeoutMs = 20_000 } = opts;
   if (!texts.help) return undefined;
   const self = opts.botName.trim().toLowerCase();
-  let ended = false;
+  let ended: 'leave' | 'discard' | undefined;
 
   const reply = async (command: ChatCommand, text: string): Promise<void> => {
     if (!text) return;
@@ -116,9 +119,11 @@ export function createChatCommands(opts: ChatCommandsOptions): ChatCommands | un
 
   return {
     async handle({ sender, text, sentAt }) {
-      if (ended || (self && sender.trim().toLowerCase().startsWith(self))) return;
+      if (ended === 'discard' || (self && sender.trim().toLowerCase().startsWith(self))) return;
       const command = parseChatCommand(text);
       if (!command) return;
+      // A bot that is on its way out still takes back what it recorded, and does nothing else.
+      if (ended && command !== 'discard') return;
       const sent = sentAt ? Date.parse(sentAt) : Number.NaN;
       const age = Number.isFinite(sent) ? { age_ms: Math.max(0, now() - sent) } : {};
 
@@ -128,8 +133,9 @@ export function createChatCommands(opts: ChatCommandsOptions): ChatCommands | un
         return;
       }
 
-      // Leave and discard end the bot's stay: one of them wins, and nothing after it is obeyed.
-      ended = true;
+      // Leave and discard end the bot's stay. A discard is final; a leave can still become one.
+      ended = command;
+      if (command === 'discard') onDiscardRequested?.();
       emit('chat_command', { meeting_id: meetingId, command, ...age });
       await reply(command, command === 'leave' ? texts.leaveAck : texts.discardAck);
       if (command === 'leave') onLeave();

@@ -716,7 +716,7 @@ async function main(): Promise<void> {
     let removal: (kind?: RemovalKind) => void = () => {};
     const o = createOrchestrator(inv(), {
       lifecycle: lc,
-      join: { ...mockJoin('admitted', (fire) => { removal = fire; }), async leave() { order.push('leave'); hooks.during?.(() => o.discard('command')); } },
+      join: { ...mockJoin('admitted', (fire) => { removal = fire; }), async leave() { order.push('leave'); hooks.during?.(() => o.markDiscarded('command')); } },
       pipeline: { async start() { /* */ }, async stop() { order.push('pipeline.stop'); } },
       acts: noopActs(), aloneness: controlledAloneness((fire) => { alone = fire; }),
       chat: {
