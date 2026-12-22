@@ -17,5 +17,9 @@ Public surface: `meeting_api.acs_identity`.
 - Calls to ACS are not retried here. The bot asks again within its lobby lead, and the reconcile pass
   comes round again. ACS throttling (429) is logged as `acs_identity_throttled`.
 
+- `python -m meeting_api.acs_identity.check_meeting start --meeting-url <link> --bot-name <name>` opens a
+  meeting nobody owns and prints the invocation for a bot in `BOT_MODE=acs_check`; `end` closes it. A
+  deploy uses it to prove that this ACS resource gets a bot into a Teams meeting.
+
 Configuration: `ACS_ENDPOINT` and `ACS_CLIENT_ID`, the client id of the managed identity the pod's
 workload identity token is exchanged for. Both are needed; without them the route answers 503.

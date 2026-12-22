@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from meeting_api import create_app
+from meeting_api.acs_identity import check_meeting
 from meeting_api.acs_identity import AcsIdentityService, AcsUnavailable, build_acs_identity_from_env
 from meeting_api.acs_identity import adapters
 from meeting_api.bot_spawn.fakes import InMemoryMeetingRepo
@@ -352,3 +353,42 @@ def test_configured_builds_the_service(monkeypatch):
     monkeypatch.setenv("ACS_ENDPOINT", ENDPOINT)
     monkeypatch.setenv("ACS_CLIENT_ID", "c")
     assert isinstance(build_acs_identity_from_env(InMemoryMeetingRepo()), AcsIdentityService)
+
+
+# ── the deploy's join check ──────────────────────────────────────────────────────────────────────
+
+
+async def _start_check(s: Stack) -> dict:
+    return await check_meeting.start(
+        s.repo, s.service, meeting_url="https://teams.microsoft.com/l/meetup-join/x", bot_name="Check",
+        meeting_api_url="http://meeting-api:8080", token_secret=SECRET,
+    )
+
+
+async def test_the_check_bot_gets_a_credential_like_any_other():
+    s = Stack()
+    invocation = await _start_check(s)
+    r = await s.http.get(URL, headers={"Authorization": f"Bearer {invocation['token']}"})
+    assert r.status_code == 200
+    assert invocation["meetingUrl"].endswith("/x") and invocation["platform"] == "teams"
+    assert invocation["transcribeEnabled"] is False and invocation["recordingEnabled"] is False
+
+
+async def test_ending_the_check_deletes_its_user_and_its_access():
+    s = Stack()
+    invocation = await _start_check(s)
+    headers = {"Authorization": f"Bearer {invocation['token']}"}
+    user = (await s.http.get(URL, headers=headers)).json()["user_id"]
+    assert await check_meeting.end(s.repo, s.service) == 1
+    assert user not in s.acs.users
+    assert (await s.http.get(URL, headers=headers)).status_code == 404
+    assert await check_meeting.end(s.repo, s.service) == 0
+
+
+async def test_a_new_check_ends_an_interrupted_one():
+    s = Stack()
+    first = await _start_check(s)
+    second = await _start_check(s)
+    assert second["meeting_id"] != first["meeting_id"]
+    r = await s.http.get(URL, headers={"Authorization": f"Bearer {first['token']}"})
+    assert r.status_code == 404

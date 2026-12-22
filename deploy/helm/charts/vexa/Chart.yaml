@@ -13,5 +13,9 @@ keywords:
   - meeting-bot
   - transcription
   - agent
+annotations:
+  # The ACS calling SDK of the bot this chart was built with (core/meetings/modules/acs-join). Whether Teams
+  # admits a bot depends on it, so a deploy repeats its join check when this changes.
+  vexa.ai/acs-calling-sdk: "2.0.0"
 maintainers:
   - name: Vexa community
