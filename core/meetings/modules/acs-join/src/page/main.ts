@@ -1,8 +1,8 @@
 /**
- * The call page: joins one meeting as an ACS participant, muted and without a camera, and reports what
- * happens (protocol.ts). It holds no policy, so that all of it can be tested in Node without a browser.
+ * The call page: joins one meeting as an ACS participant, muted, with at most a still picture as its
+ * camera, and reports what happens (protocol.ts). It holds no policy, so that all of it can be tested in Node without a browser.
  */
-import { CallClient, type Call, type CallAgent, type RemoteAudioStream, type RemoteParticipant } from '@azure/communication-calling';
+import { CallClient, LocalVideoStream, type Call, type CallAgent, type RemoteAudioStream, type RemoteParticipant } from '@azure/communication-calling';
 import { AzureCommunicationTokenCredential, getIdentifierRawId, type CommunicationIdentifier } from '@azure/communication-common';
 import { ChatClient, type ChatThreadClient } from '@azure/communication-chat';
 import { createRecordingTap, type RecordingTap } from '@vexa/record-chunker';
@@ -11,6 +11,8 @@ import { COMMANDS_OBJECT, EVENT_BINDING, type PageChatMessage, type PageCommands
 const HANGUP_WAIT_MS = 4_000;
 const LEVEL_INTERVAL_MS = 500;
 const CHAT_PAGE_SIZE = 50;
+/** Enough for a still picture, and cheap to encode. */
+const PICTURE_FPS = 5;
 
 const win = window as unknown as Record<string, unknown>;
 const emit = (event: PageEvent): Promise<void> => (win[EVENT_BINDING] as (e: PageEvent) => Promise<void>)(event);
@@ -125,6 +127,23 @@ function reportLevel({ analyser }: AudioMix): void {
   }, LEVEL_INTERVAL_MS);
 }
 
+// ---- camera ------------------------------------------------------------------------------------
+
+/** A video of one still picture. A canvas gives a frame only when it is drawn on, so it is redrawn for
+ *  as long as the page lives. */
+async function pictureStream(png: string): Promise<MediaStream> {
+  const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+  const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+  const canvas = document.createElement('canvas');
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const context = canvas.getContext('2d')!;
+  const draw = (): void => context.drawImage(image, 0, 0);
+  draw();
+  setInterval(draw, 1_000 / PICTURE_FPS);
+  return canvas.captureStream(PICTURE_FPS);
+}
+
 // ---- chat --------------------------------------------------------------------------------------
 
 let chatClient: ChatClient | undefined;
@@ -163,6 +182,12 @@ const commands: PageCommands = {
     joined.on('remoteAudioStreamsUpdated', ({ removed }) => { removed.forEach(detach); attachAll(); });
     joined.remoteParticipants.forEach(watchParticipant);
     reportState();
+    return { ok: true };
+  },
+
+  async showPicture({ png }) {
+    if (!call) throw new Error('there is no call');
+    await call.startVideo(new LocalVideoStream(await pictureStream(png)));
     return { ok: true };
   },
 

@@ -7,6 +7,7 @@ import { checkAcsJoin, createAcsMeetingClient, launchCallBrowser, type AcsCheckR
 import { renderChatText } from '@vexa/join';
 import type { Invocation } from './config.js';
 import { holdUntilJoinTime, JOIN_NOT_BEFORE_ENV } from './join-hold.js';
+import { loadLogoPicture } from './logo-camera.js';
 import type { MeetingClient } from './meeting-client.js';
 import { botEvent } from './telemetry.js';
 
@@ -89,6 +90,7 @@ export async function createAcsClient(inv: Invocation, env: NodeJS.ProcessEnv, o
     log: (event, fields) => botEvent(event, { meeting_id: inv.meeting_id, ...fields }),
     recordingKey: `${inv.platform}/${inv.nativeMeetingId ?? inv.connectionId ?? 'session'}`,
     recordingTimesliceMs: timeslice(env),
+    picture: loadLogoPicture(inv.platform, env)?.toString('base64'),
     renderHtml: (text) => renderChatText(text).html,
   });
   return {

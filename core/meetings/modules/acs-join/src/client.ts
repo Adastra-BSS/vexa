@@ -30,6 +30,8 @@ export interface AcsMeetingClientOptions {
   /** The recording sink's key for this meeting. */
   recordingKey: string;
   recordingTimesliceMs: number;
+  /** A PNG as base64 to show as the bot's camera; without it the bot has none. */
+  picture?: string;
   /** A chat text of the bot, as the html to post. */
   renderHtml: (text: string) => string;
   now?: () => number;
@@ -106,6 +108,13 @@ export function createAcsMeetingClient(options: AcsMeetingClientOptions): AcsMee
   page.on('crash', onPageGone);
   page.on('close', onPageGone);
 
+  /** Only once admitted, and never waited for: a meeting that takes no video still gets its bot. */
+  async function showPicture(png: string): Promise<void> {
+    const result = await inCall()?.run('showPicture', { png }).catch((e: Error) => ({ ok: false as const, message: e.message }));
+    if (result?.ok) log('camera_on', {});
+    else if (result && !ended && !leaving) log('call_fault', { stage: 'camera', reason: result.message });
+  }
+
   async function hangUp(): Promise<void> {
     leaving = true;
     await inCall()?.run('hangUp', {}).catch(() => { /* a page that is gone has no call to end */ });
@@ -165,7 +174,10 @@ export function createAcsMeetingClient(options: AcsMeetingClientOptions): AcsMee
           settle({ outcome: 'error', reason: `${JOIN_REFUSED}: ${String((e as Error)?.message ?? e)}` });
         }
         const result = await verdict;
-        if (result.outcome === 'admitted') await report('active');
+        if (result.outcome === 'admitted') {
+          if (options.picture) void showPicture(options.picture);
+          await report('active');
+        }
         return result;
       },
       onRemoval(cb) {

@@ -36,6 +36,8 @@ export type PageResult<T extends object = object> = ({ ok: true } & T) | PageFai
 export interface PageCommands {
   /** Start joining. Resolves once the SDK has accepted the join; how it goes arrives as `state` events. */
   join(args: { token: string; meetingLink: string; displayName: string }): Promise<PageResult>;
+  /** Send a still picture, a PNG as base64, as the bot's camera for the rest of the call. */
+  showPicture(args: { png: string }): Promise<PageResult>;
   /** Hang up and wait, bounded, for the call to be gone. */
   hangUp(args: object): Promise<PageResult>;
   /** Report the audio level, and record when `timesliceMs` is given. */

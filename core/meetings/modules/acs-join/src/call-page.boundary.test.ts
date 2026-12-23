@@ -23,6 +23,9 @@ const page = await openCallPage(browser.page, (event) => { events.push(event); }
 const joined = await page.run('join', { token: 'not-a-token', meetingLink: 'https://teams.microsoft.com/l/meetup-join/x', displayName: 'Notetaker' });
 check('a token the SDK cannot read is a failure with its words', !joined.ok && joined.message.length > 0, joined);
 
+const picture = await page.run('showPicture', { png: '' });
+check('a picture before a call is a failure', !picture.ok && picture.message.includes('no call'), picture);
+
 const chat = await page.run('recentChat', { endpoint: 'https://acs.example' });
 check('chat before a call is a failure', !chat.ok && chat.message.includes('no chat thread'), chat);
 

@@ -3,8 +3,9 @@
 _meetings/ · module · meeting link + ACS credential → join, `recording.v1` chunks, speakers, roster, chat._
 
 Joins one Teams meeting as an ACS participant (`External` to Teams), with Microsoft's calling SDK in a
-page of its own instead of the Teams web client. The bot is muted, has no camera and needs neither a
-display nor a sound server.
+page of its own instead of the Teams web client. The bot is muted and needs neither a
+display nor a sound server. Its camera is off, or shows one still picture (`picture`) from admission on;
+a meeting that takes no video gets the bot without it, and `call_fault {stage: camera}` says why.
 
 Two halves, one protocol ([`src/protocol.ts`](src/protocol.ts)):
 
@@ -22,7 +23,7 @@ Two halves, one protocol ([`src/protocol.ts`](src/protocol.ts)):
 | `check.ts` | one join with nothing recorded, and a verdict: `pass`, `client_type_blocked`, `refused`, `timeout` |
 | `browser.ts`, `call-page.ts` | the headless browser, and the page served to it from memory |
 
-What it does not do: video, in-call transcription, speaking.
+What it does not do: recording video, in-call transcription, speaking.
 
 ## Pins
 Teams accepts or refuses a client by its SDK, so `@azure/communication-*` are pinned to exact versions,

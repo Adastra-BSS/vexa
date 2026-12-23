@@ -3,10 +3,12 @@
  * joins, and one whole meeting through the orchestrator. The ACS client itself is a fake here; its own
  * behaviour is tested in @vexa/acs-join. Run: npx tsx src/acs-client.test.ts
  */
+import { readFileSync } from 'node:fs';
 import { ACS_CHROMIUM_ENV, acsRefusal, createAcsClient, fetchAcsCredential, runAcsCheck, type AcsParts } from './acs-client.js';
 import type { Invocation } from './config.js';
 import type { LifecycleEvent } from './contracts.js';
 import { JOIN_NOT_BEFORE_ENV } from './join-hold.js';
+import { DEFAULT_LOGO_CAMERA_IMAGE } from './logo-camera.js';
 import { createOrchestrator } from './orchestrator.js';
 import { noopActs, noopAloneness } from './test-doubles.js';
 
@@ -100,7 +102,7 @@ async function main(): Promise<void> {
       },
     };
     const joinAt = Date.now() + 300;
-    const client = await createAcsClient(inv(), { [ACS_CHROMIUM_ENV]: '/opt/chromium', [JOIN_NOT_BEFORE_ENV]: new Date(joinAt).toISOString() }, parts);
+    const client = await createAcsClient(inv(), { [ACS_CHROMIUM_ENV]: '/opt/chromium', [JOIN_NOT_BEFORE_ENV]: new Date(joinAt).toISOString(), BOT_LOGO_CAMERA: 'true' }, parts);
     let joinedAt = 0;
     const events: LifecycleEvent[] = [];
     const orchestrator = createOrchestrator(inv(), {
@@ -117,6 +119,9 @@ async function main(): Promise<void> {
     check('meeting: held until the join time', joinedAt >= joinAt - 5, [joinedAt, joinAt]);
     check('meeting: the order of a stay', calls.join() === 'launch:/opt/chromium,join,capture,capture-stop,leave,client-close,browser-close', calls);
     check('meeting: name, lobby budget and recording key', options?.botName === 'Notetaker' && options.lobbyTimeoutMs === 900_000 && options.recordingKey === 'teams/native' && options.recordingTimesliceMs === 15_000, options);
+    check('meeting: the logo is its picture', options?.picture === readFileSync(DEFAULT_LOGO_CAMERA_IMAGE).toString('base64'));
+    await createAcsClient(inv(), {}, parts);
+    check('meeting: no picture with the logo camera off', options?.picture === undefined);
     check('meeting: chat texts become html', options?.renderHtml('a\nb').includes('<') === true, options?.renderHtml('a\nb'));
   }
 

@@ -68,6 +68,42 @@ function fakeSinks() {
   check('every state is logged with its time', t.logs.filter((l) => l.event === 'call_state').map((l) => `${l.state}@${l.at}`).join()
     === 'Connecting@1970-01-01T00:00:01.000Z,InLobby@1970-01-01T00:00:02.000Z,Connected@1970-01-01T00:00:09.000Z', t.logs);
   check('the token is never logged', !JSON.stringify(t.logs).includes('secret-token'));
+  check('no picture: the camera stays off', t.ran('showPicture').length === 0);
+}
+
+// ---- camera ----
+{
+  const t = setup({ picture: 'cG5n' });
+  const joined = t.join();
+  await settle();
+  t.state('Connecting', 1_000);
+  t.state('InLobby', 2_000);
+  await settle();
+  check('camera: off in the lobby', t.ran('showPicture').length === 0);
+  t.state('Connected', 3_000);
+  await joined;
+  await settle();
+  check('camera: the picture is shown once admitted', JSON.stringify(t.ran('showPicture').map((c) => c.args)) === '[{"png":"cG5n"}]', t.commands);
+  check('camera: logged without the picture', t.logs.some((l) => l.event === 'camera_on') && !JSON.stringify(t.logs).includes('cG5n'), t.logs);
+}
+{
+  const t = setup({ picture: 'cG5n' });
+  t.answers.showPicture = () => ({ ok: false, message: 'video is not allowed' });
+  const joined = t.join();
+  await settle();
+  t.state('Connected', 1_000);
+  const result = await joined;
+  await settle();
+  check('camera: a meeting that takes no video still gets its bot', result.outcome === 'admitted' && t.reports.at(-1) === 'active', result);
+  check('camera: and the log says why', t.logs.some((l) => l.event === 'call_fault' && l.stage === 'camera' && l.reason === 'video is not allowed'), t.logs);
+}
+{
+  const t = setup({ picture: 'cG5n' });
+  t.answers.showPicture = () => new Promise(() => { /* never answers */ });
+  const joined = t.join();
+  await settle();
+  t.state('Connected', 1_000);
+  check('camera: one that never starts does not hold the join', (await joined).outcome === 'admitted' && t.reports.at(-1) === 'active');
 }
 {
   const t = setup();
