@@ -48,6 +48,8 @@ def _presence_entry(entry: Any) -> Optional[Dict[str, Any]]:
 ALONE_RULES = frozenset({"empty-room", "nobody-joined", "silence"})
 #: How an evicted bot's stay ended. `connection_lost`: the call dropped under the bot (INATTE-17).
 REMOVAL_KINDS = frozenset({"removed_by_participant", "ended", "connection_lost"})
+#: How a Teams bot joined: the Teams web client, or Azure Communication Services.
+JOIN_PATHS = frozenset({"web_client", "acs"})
 #: How a meeting came to be discarded: "attend discard" in the chat, or a participant removing the bot.
 DISCARD_TRIGGERS = frozenset({"command", "removed"})
 
@@ -316,6 +318,10 @@ class MeetingRecord:
     alone_rule: Optional[str] = None
     #: How an evicted bot's stay ended: removed by a participant, the call ended, or the call dropped under it.
     removal_kind: Optional[str] = None
+    #: How a Teams bot joined: web_client or acs. Absent on other platforms.
+    join_path: Optional[str] = None
+    #: Seconds an acs bot held its seat in the call, which is what the call is billed by.
+    acs_seat_s: Optional[float] = None
     #: Set when the bot discarded the meeting on objection - {"at", "trigger": command|removed}.
     #: Everything the meeting left behind is deleted, and no consumer may process it.
     discarded: Optional[Dict[str, str]] = None
@@ -369,6 +375,10 @@ class MeetingRecord:
             d["alone_rule"] = self.alone_rule
         if self.removal_kind is not None:
             d["removal_kind"] = self.removal_kind
+        if self.join_path is not None:
+            d["join_path"] = self.join_path
+        if self.acs_seat_s is not None:
+            d["acs_seat_s"] = self.acs_seat_s
         if self.discarded is not None:
             d["discarded"] = dict(self.discarded)
         return d
@@ -619,6 +629,11 @@ class LifecycleSink:
                 rec.alone_rule = event["alone_rule"]
             if event.get("removal_kind") in REMOVAL_KINDS:
                 rec.removal_kind = event["removal_kind"]
+            if event.get("join_path") in JOIN_PATHS:
+                rec.join_path = event["join_path"]
+            seat_s = event.get("acs_seat_s")
+            if isinstance(seat_s, (int, float)) and not isinstance(seat_s, bool) and seat_s >= 0:
+                rec.acs_seat_s = seat_s
             # A discard on objection. Additive like alone_rule, and unlike a completion_reason it
             # survives the user-stop override - a discarded meeting stays discarded however it ended.
             discarded = event.get("discarded")

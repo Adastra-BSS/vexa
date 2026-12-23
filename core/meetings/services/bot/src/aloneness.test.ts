@@ -245,6 +245,21 @@ const onlyBots = (n: number) => ({ participants: n, named: n, bots: n });
   check('one unnamed surface and nobody named is an empty room', fired === 1);
 }
 
+// A participant list that never holds the bot: its one unnamed entry is somebody.
+{
+  const f = fixture(10_000, 300);
+  let fired = 0;
+  f.activity.ready();
+  f.source.onAlone(() => fired++);
+  f.activity.observeRoster({ ...people(1), selfExcluded: true });
+  f.activity.observeRoster({ ...soloAvatar, selfExcluded: true });
+  f.clock.advance(1_000); f.scheduler.tick();
+  check('an unnamed participant in a list without the bot keeps the room occupied', fired === 0);
+  f.activity.observeRoster({ ...nobody, selfExcluded: true });
+  f.clock.advance(300); f.scheduler.tick();
+  check('...and the empty list is an empty room', fired === 1);
+}
+
 // Prod: another notetaker stays five minutes after the people; a room of bots is an empty room.
 {
   const f = fixture(10_000, 300);

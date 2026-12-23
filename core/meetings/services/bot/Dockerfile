@@ -6,13 +6,14 @@
 # a @vexa/remote-browser page, captures → @vexa/{gmeet,mixed}-pipeline →
 # @vexa/transcribe-whisper, records via @vexa/recording, then dies.
 #
-# Two stages, BOTH on `vexa/meet-join-env:dev` (the published Playwright +
+# Two stages on `vexa/meet-join-env:dev` (the published Playwright +
 # humanized-X11 env, node 22 + corepack, chromium prebaked in /ms-playwright):
 #   • builder  — corepack pnpm, install the whole v0.12 workspace, build @vexa/bot
 #                and its workspace deps (pnpm --filter @vexa/bot... build).
 #   • runtime  — same base, carry the built workspace tree + node_modules, add the
 #                bot's own audio deps (pulseaudio/fluxbox), run node dist/index.js
 #                under Xvfb/PulseAudio via the entrypoint.
+# A third, acs-chromium, brings the separate browser that Teams meetings joined through ACS run in.
 #
 # Building ON the env image keeps node ABI + the pnpm symlink farm valid across
 # stages (same base layout), and reuses the browsers already in /ms-playwright
@@ -80,6 +81,7 @@ RUN pnpm --filter "@vexa/bot..." run build
 RUN test -f /build/core/meetings/services/bot/dist/index.js \
     && echo "[builder] @vexa/bot dist/index.js present" \
     && test -s /build/core/meetings/services/bot/dist/browser-utils.global.js \
+    && test -s /build/core/meetings/modules/acs-join/dist/page.bundle.js \
     && echo "[builder] capture bundle browser-utils.global.js present ($(wc -c < /build/core/meetings/services/bot/dist/browser-utils.global.js) bytes)"
 
 # Bake the mixed-lane diarization model (onnx-community/pyannote-segmentation-3.0)
@@ -92,6 +94,27 @@ ENV VEXA_HF_CACHE=/opt/hf-cache
 # package (the bot doesn't list it as a direct dep — it's transitive), so CWD
 # doesn't matter; run from /build for a stable path to the script.
 RUN cd /build && node core/meetings/services/bot/warm-hf-cache.mjs
+
+# ------------------------------------------------------------------------------
+# Stage acs-chromium: Debian's chromium for the ACS call page (@vexa/acs-join). It decodes what Teams
+# sends and carries no proprietary build. Teams' acceptance of the client was proven with this version
+# and the SDK pins in modules/acs-join/package.json, so the two move together: the dated snapshot keeps
+# a rebuild from picking up another one.
+# ------------------------------------------------------------------------------
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS acs-chromium
+
+ARG ACS_CHROMIUM_VERSION=156.0.8078.149-1~deb13u1
+ARG ACS_CHROMIUM_SNAPSHOT=20261211T002819Z
+# Plain http: apt verifies the archive's signature, and the slim image has no certificates.
+RUN rm -f /etc/apt/sources.list.d/* \
+    && echo "deb http://snapshot.debian.org/archive/debian/${ACS_CHROMIUM_SNAPSHOT} trixie main" > /etc/apt/sources.list \
+    && echo "deb http://snapshot.debian.org/archive/debian-security/${ACS_CHROMIUM_SNAPSHOT} trixie-security main" >> /etc/apt/sources.list \
+    && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends --allow-downgrades \
+       chromium=${ACS_CHROMIUM_VERSION} chromium-common=${ACS_CHROMIUM_VERSION} patchelf
+COPY core/meetings/services/bot/collect-acs-chromium.sh /collect-acs-chromium.sh
+RUN /collect-acs-chromium.sh /opt/acs-chromium
 
 # ------------------------------------------------------------------------------
 # Stage 2: runtime — the ephemeral worker. Same env base; add the bot's own audio
@@ -165,6 +188,15 @@ ENV VEXA_HF_CACHE=/opt/hf-cache
 # so ship it next to the cache. Recorded in repo THIRD_PARTY_LICENSES.md + the
 # per-release SPDX SBOM (scripts/sbom.mjs); model weights sit outside gate:licenses.
 COPY licenses/onnx-community-pyannote-segmentation-3.0.LICENSE.txt /opt/hf-cache/LICENSE.pyannote-segmentation-3.0
+
+# The ACS call page's browser. It is started here once: a library missing from the collected set ends the
+# build, not a meeting.
+COPY --from=acs-chromium /opt/acs-chromium /opt/acs-chromium
+ENV BOT_ACS_CHROMIUM_PATH=/opt/acs-chromium/chromium
+RUN echo '<p>started</p>' > /tmp/page.html \
+    && "${BOT_ACS_CHROMIUM_PATH}" --headless --no-sandbox --disable-gpu --dump-dom file:///tmp/page.html | grep -q started \
+    && rm /tmp/page.html \
+    && "${BOT_ACS_CHROMIUM_PATH}" --version
 
 # Entrypoint: bring up Xvfb + PulseAudio (the env the browser/capture/speak path
 # expects), then run the worker. Boot → validate config → launch browser → join.

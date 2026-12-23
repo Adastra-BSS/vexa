@@ -1,0 +1,36 @@
+{
+  "name": "@vexa/acs-join",
+  "version": "0.1.0",
+  "description": "Joins a Teams meeting through Azure Communication Services: our own call page running the pinned calling and chat SDKs in headless chromium, behind one meeting client (join, chat, capture). The only importer of the SDKs.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc && node build-page.mjs",
+    "test": "tsx src/client.test.ts && tsx src/chat.test.ts && tsx src/page/chat-live.test.ts && tsx src/call-end.test.ts && tsx src/check.test.ts && tsx src/call-page.boundary.test.ts && tsx src/call-page-incidents.boundary.test.ts && node scripts/check-sdk-pins.mjs",
+    "check:isolation": "node scripts/check-isolation.js && node scripts/check-sdk-pins.mjs"
+  },
+  "dependencies": {
+    "@azure/communication-calling": "2.0.0",
+    "@azure/communication-chat": "1.6.0",
+    "@azure/communication-common": "2.5.0",
+    "@vexa/record-chunker": "workspace:*",
+    "@vexa/teams-capture": "workspace:*",
+    "playwright": "1.62.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "esbuild": "^0.28.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}

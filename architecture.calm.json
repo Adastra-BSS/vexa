@@ -82,6 +82,12 @@
    "description": "optional operator-owned admission and active-service authority; absent in stock OSS and never owns billing policy inside core"
   },
   {
+   "unique-id": "acs-system",
+   "node-type": "system",
+   "name": "Azure Communication Services",
+   "description": "optional operator-owned ACS resource for bots on the acs Teams join path; absent on the default web_client path"
+  },
+  {
    "unique-id": "system-webhook-system",
    "node-type": "system",
    "name": "system webhook",
@@ -238,6 +244,18 @@
    ]
   },
   {
+   "unique-id": "acs",
+   "node-type": "service",
+   "name": "Azure Communication Services resource",
+   "description": "issues and deletes the per-meeting users and tokens of bots on the acs Teams join path",
+   "interfaces": [
+    {
+     "unique-id": "acs-identity-rest",
+     "type": "api"
+    }
+   ]
+  },
+  {
    "unique-id": "system-webhook",
    "node-type": "service",
    "name": "operator terminal callback",
@@ -263,6 +281,17 @@
     {
      "unique-id": "mcp-http",
      "type": "api"
+    }
+   ]
+  },
+  {
+   "unique-id": "acs-join",
+   "node-type": "module",
+   "name": "acs-join",
+   "description": "acs-join — atomic module in meetings",
+   "metadata": [
+    {
+     "path": "core/meetings/modules/acs-join"
     }
    ]
   },
@@ -1317,6 +1346,7 @@
       "desktop",
       "meeting-api",
       "mcp",
+      "acs-join",
       "buffer",
       "capture-codec",
       "gmeet-capture",
@@ -1360,6 +1390,17 @@
      "container": "service-authority-system",
      "nodes": [
       "service-authority"
+     ]
+    }
+   }
+  },
+  {
+   "unique-id": "acs-composed",
+   "relationship-type": {
+    "composed-of": {
+     "container": "acs-system",
+     "nodes": [
+      "acs"
      ]
     }
    }
@@ -1921,6 +1962,22 @@
     }
    },
    "description": "optional signed service-authority.v1 admit/continue decision; unset is explicit OSS allow-all, configured failure is closed",
+   "protocol": "HTTPS"
+  },
+  {
+   "unique-id": "ma-acs",
+   "relationship-type": {
+    "connects": {
+     "source": {
+      "node": "meeting-api"
+     },
+     "destination": {
+      "node": "acs",
+      "interface": "acs-identity-rest"
+     }
+    }
+   },
+   "description": "create one ACS user per meeting, issue its 24 h token, delete it when the meeting ends; workload identity, unset is no ACS",
    "protocol": "HTTPS"
   },
   {

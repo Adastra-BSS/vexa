@@ -632,6 +632,58 @@ class SqlAlchemyMeetingRepo:
             flag_modified(meeting, "data")
             await db.commit()
 
+    async def attach_acs_user(self, *, meeting_id, acs_user_id) -> Optional[str]:
+        from sqlalchemy import select
+        from sqlalchemy.orm.attributes import flag_modified
+
+        from ..sessions.models import Meeting
+
+        async with self._session_factory() as db:
+            meeting = (await db.execute(
+                select(Meeting).where(Meeting.id == meeting_id).with_for_update()
+            )).scalars().first()
+            if meeting is None or meeting.status in ("completed", "failed"):
+                return None
+            data = dict(meeting.data) if isinstance(meeting.data, dict) else {}
+            if data.get("acs_user_id"):
+                return data["acs_user_id"]
+            meeting.data = {**data, "acs_user_id": acs_user_id}
+            flag_modified(meeting, "data")
+            await db.commit()
+            return acs_user_id
+
+    async def detach_acs_user(self, *, meeting_id, acs_user_id) -> None:
+        from sqlalchemy import select
+        from sqlalchemy.orm.attributes import flag_modified
+
+        from ..sessions.models import Meeting
+
+        async with self._session_factory() as db:
+            meeting = (await db.execute(
+                select(Meeting).where(Meeting.id == meeting_id).with_for_update()
+            )).scalars().first()
+            data = dict(meeting.data) if meeting is not None and isinstance(meeting.data, dict) else {}
+            if data.get("acs_user_id") != acs_user_id:
+                return
+            data.pop("acs_user_id")
+            meeting.data = data
+            flag_modified(meeting, "data")
+            await db.commit()
+
+    async def list_ended_with_acs_user(self, *, limit) -> list[int]:
+        from sqlalchemy import select
+
+        from ..sessions.models import Meeting
+
+        async with self._session_factory() as db:
+            # The key is removed once its user is deleted, so few rows match however many meetings ended.
+            return list((await db.execute(
+                select(Meeting.id)
+                .where(Meeting.data.has_key("acs_user_id"), Meeting.status.in_(("completed", "failed")))
+                .order_by(Meeting.id)
+                .limit(limit)
+            )).scalars().all())
+
     async def list_service_authority_sessions(self) -> list[dict]:
         """Active admitted sessions carrying the frozen generic authority identity."""
         from sqlalchemy import select

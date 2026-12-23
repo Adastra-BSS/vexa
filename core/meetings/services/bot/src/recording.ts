@@ -16,15 +16,16 @@
  *   • session_uid == inv.connectionId — the eager-created MeetingSession the server resolves the
  *     upload against (bot_spawn). NOT nativeMeetingId / a master key (the old uploadMaster fallbacks
  *     would 404 SessionNotFound or fold into the wrong recording).
- *   • the empty is_final chunk is the COMPLETED signal — forward it (do NOT drop it).
- *   • close(key) is the final-signal FALLBACK: the live Stop race routinely drops the trailing
- *     is_final MediaRecorder chunk (the WS closes before it flushes), so on close we POST one empty
- *     is_final upload IF none was sent — the server then flips the recording to COMPLETED. Fires once.
+ *   • close(key) is the ONLY sender of the final signal: one empty is_final upload, once, on which the
+ *     server flips the recording to COMPLETED and a consumer may take it. The recorder's own is_final
+ *     chunk arrives when capture stops, while the bot is still in the meeting and can still be told to
+ *     discard it, so the sink uploads that chunk's bytes, if any, as an ordinary part and keeps the
+ *     signal for close. It also routinely never arrives (the page goes first); close does not need it.
  *   • uploads are serialized on an internal promise queue so parts land in seq order; a chunk that
  *     fails permanently is logged-and-skipped — the master assembles from the parts that DID arrive.
  *
  * L4-gated: the full page→Node→HTTP loss path is proven only by a live compose run. The SINK half
- * (per-chunk upload, correct seq/isFinal/session_uid, the close fallback) is offline-provable
+ * (per-chunk upload, correct seq/isFinal/session_uid, the final signal on close) is offline-provable
  * (recording.test.ts) — the P22/#224-class regression pin the 0.12 in-memory bot lacked. The
  * assembler stays in @vexa/recording (the desktop composition root still uses it) — only the cloud
  * bot's wiring changes.
@@ -39,6 +40,9 @@ import type { RecordingSink } from './ports.js';
 export interface BotRecordingSink extends RecordingSink {
   /** One recording.v1 chunk for `key`: monotonic seq, the COMPLETED-signal flag, format, bytes. */
   chunk(key: string, seq: number, isFinal: boolean, format: RecordingMasterFormat, bytes: Uint8Array): void;
+  /** Resolves once everything handed over so far, close's final signal included, was uploaded or given
+   *  up on, or after `timeoutMs`. The process must not exit before it. */
+  drain(timeoutMs: number): Promise<void>;
 }
 
 /** Deliver ONE recording.v1 chunk. The default uploads to inv.recordingUploadUrl via
@@ -75,7 +79,7 @@ function defaultChunkUploader(inv: Invocation, log: (m: string) => void): ChunkU
 
 /**
  * Build the recording sink. Each chunk(...) uploads immediately (serialized in seq order); close(key)
- * sends the empty is_final fallback exactly once if the tap never delivered its own final chunk.
+ * sends the empty is_final chunk, at most once.
  */
 export function createBotRecordingSink(opts: RecordingSinkOptions): BotRecordingSink {
   const log = opts.log ?? (() => { /* silent by default */ });
@@ -83,15 +87,14 @@ export function createBotRecordingSink(opts: RecordingSinkOptions): BotRecording
 
   let queue: Promise<void> = Promise.resolve();       // serialize uploads → parts land in seq order
   let anyChunk = false;                                // did the tap ever deliver a chunk?
-  let finalSent = false;                               // has an is_final chunk been sent? (fallback guard)
-  let maxSeq = -1;                                     // highest seq seen → the fallback's seq
-  let lastFormat: RecordingMasterFormat = 'webm';      // format for the empty-final fallback
+  let closed = false;                                  // has close sent the final signal?
+  let maxSeq = -1;                                     // highest seq uploaded → the final signal follows it
+  let lastFormat: RecordingMasterFormat = 'webm';      // format of the final signal
   let aborted = false;                                 // discarded: nothing more leaves the bot
 
   const enqueue = (seq: number, isFinal: boolean, format: RecordingMasterFormat, bytes: Uint8Array): void => {
     if (aborted) return;
     anyChunk = true;
-    if (isFinal) finalSent = true;
     if (seq > maxSeq) maxSeq = seq;
     lastFormat = format;
     queue = queue
@@ -100,14 +103,21 @@ export function createBotRecordingSink(opts: RecordingSinkOptions): BotRecording
   };
 
   return {
-    chunk: (_key, seq, isFinal, format, bytes) => { enqueue(seq, isFinal, format, bytes); },
+    chunk: (_key, seq, isFinal, format, bytes) => {
+      if (isFinal && bytes.length === 0) return;
+      enqueue(seq, false, format, bytes);
+    },
     close: (_key) => {
-      // Final-signal FALLBACK: if the live Stop race dropped the trailing is_final chunk, send one
-      // empty is_final so the server flips the recording COMPLETED. No-op for a never-fed session
-      // (no phantom recording), and at most once (a real is_final already set finalSent).
-      if (!anyChunk || finalSent) return;
+      // No-op for a never-fed session: there is no recording to complete.
+      if (!anyChunk || closed) return;
+      closed = true;
       enqueue(maxSeq + 1, true, lastFormat, new Uint8Array(0));
     },
     abort: (_key) => { aborted = true; },
+    async drain(timeoutMs) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([queue, new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); })]);
+      clearTimeout(timer);
+    },
   };
 }

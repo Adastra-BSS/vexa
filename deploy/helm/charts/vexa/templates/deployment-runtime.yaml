@@ -78,6 +78,8 @@ spec:
               value: {{ .Values.runtime.nobodyJoinedWindowMs | toString | quote }}
             - name: BOT_MAX_ACTIVE_MS
               value: {{ .Values.runtime.maxActiveMs | toString | quote }}
+            - name: BOT_TEAMS_JOIN_PATH
+              value: {{ .Values.runtime.teamsJoinPath | default "web_client" | quote }}
             # quote escapes line breaks and quotes, so multi-line text lands in the env intact.
             - name: BOT_JOIN_NOTICE
               value: {{ .Values.runtime.joinNotice | default "" | quote }}

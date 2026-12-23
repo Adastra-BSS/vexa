@@ -28,10 +28,13 @@ impl enforces it (lean: no separate harness, B8).
 `timestamp`, the UTC time it observed the transition, before transport retries. That producer time
 is the lifecycle fact used for admitted-to-departed runtime; callback receipt time is never a
 service-duration clock. State-dependent fields are `reason · exit_code · completion_reason ·
-failure_stage · bot_logs · bot_resources · speaker_events · alone_rule · removal_kind` (terminal
+failure_stage · bot_logs · bot_resources · speaker_events · alone_rule · removal_kind · join_path ·
+acs_seat_s` (terminal
 forensics; `alone_rule` is `empty-room`, `nobody-joined` or `silence`, saying which aloneness rule ended
 a `left_alone` meeting; `removal_kind` is `ended`, `removed_by_participant` or `connection_lost` (the call dropped under the bot
-with no ending on screen), saying how an `evicted` meeting ended).
+with no ending on screen), saying how an `evicted` meeting ended; `join_path` is `web_client` or `acs`,
+saying how a Teams bot joined, and is absent on other platforms; `acs_seat_s` is the seconds an `acs`
+bot held its seat in the call).
 
 At the terminal boundary, meeting-api freezes a privacy-safe `service_provenance` projection:
 admission/departure times, bot outcome, transcription provider (`vexa · customer · none`),

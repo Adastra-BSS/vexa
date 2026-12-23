@@ -7,7 +7,7 @@
  * lifecycle.v1 sequence conforms to the schema + state machine.
  *
  *   joining ─► [join driver: awaiting_admission ─(needs_help)─► active] ─► pipeline.start
- *           ─► subscribe acts ─► await end ─► leave ─► completed
+ *           ─► subscribe acts ─► await end ─► leave ─► close the recording ─► completed
  *
  * End signals while active: an acts.v1 `leave` (→ stopped), host removal (→ evicted), or a
  * timeout (→ left_alone / max_bot_time_exceeded). A discard - the chat's `attend discard` - aborts
@@ -35,6 +35,8 @@ import type {
   AlonenessSource,
   RecordingSink,
   ControlPlaneProbe,
+  MeetingChat,
+  TeamsJoinPath,
 } from './ports.js';
 import type { JoinNotice } from './join-notice.js';
 import type { AloneRule } from './aloneness.js';
@@ -106,6 +108,11 @@ export interface OrchestratorDeps {
    *  (`leaveNoticeKind`). Best-effort and bounded by LEAVE_NOTICE_TIMEOUT_MS: it never blocks or
    *  fails the leave. ABSENT, or a platform without chat, ⇒ the leave is logged only. */
   leaveNotice?: (kind: LeaveNoticeKind) => Promise<void>;
+  /** Optional - the meeting chat. The core only ends it, once the bot has left: a chat that is still
+   *  read during the teardown can still discard the meeting. */
+  chat?: MeetingChat;
+  /** Optional - how the bot entered, or last tried to enter, a Teams meeting; reported on the terminal event. */
+  joinPath?: () => TeamsJoinPath | undefined;
 }
 
 /** The dedicated non-zero exit code for a pre-join control-plane-unreachable abort (#530). On
@@ -173,6 +180,10 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
     connection_id: inv.connectionId ?? '',
     ...(inv.container_name ? { container_id: inv.container_name } : {}),
   };
+  const joinPath = (): Partial<LifecycleEvent> => {
+    const path = deps.joinPath?.();
+    return path ? { join_path: path } : {};
+  };
   const recordingKey = `${inv.platform}/${inv.nativeMeetingId ?? inv.connectionId ?? 'session'}`;
 
   let cur: BotStatus = 'joining';
@@ -195,6 +206,7 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
       status,
       timestamp: extra.timestamp ?? eventTime(),
       ...extra,
+      ...(isTerminal(status) ? joinPath() : {}),
       ...(degraded ?? {}),
     });
   };
@@ -243,13 +255,37 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
 
   // The objection path. Recording stops being delivered at once, the meeting ends, and the terminal
   // event carries `discarded` so meeting-api deletes what the meeting left behind. Once set it stays:
-  // a later leave or timeout still ends a discarded meeting.
+  // a later leave or timeout still ends a discarded meeting. It is heard until the chat is stopped,
+  // also after another signal has ended the active phase; past that the recording may be closed.
   let discarded: NonNullable<LifecycleEvent['discarded']> | null = null;
-  function discard(trigger: 'command', reason: CompletionReason = 'stopped'): void {
-    if (discarded) return;
+  let chatEnded = false;
+  function markDiscarded(trigger: 'command'): void {
+    if (discarded || chatEnded) return;
     discarded = { at: eventTime(), trigger };
     deps.recording?.abort?.(recordingKey);
+  }
+  function discard(trigger: 'command', reason: CompletionReason = 'stopped'): void {
+    if (discarded || chatEnded) return;
+    markDiscarded(trigger);
     stop(reason);
+  }
+
+  // Bound the leave: a hung platform leave (e.g. a slow Zoom web-client teardown) must not stall
+  // the disposable worker past its SIGKILL grace — that would cut off the recording's close
+  // + the `completed` callback flush. Best-effort, raced against an 8s cap.
+  async function leaveMeeting(why: string): Promise<void> {
+    await Promise.race([
+      deps.join.leave(why).catch(() => { /* best-effort */ }),
+      new Promise<void>((resolve) => setTimeout(resolve, 8000)),
+    ]);
+  }
+
+  // The end of the bot's stay, once it has left the meeting. The recording closes last: its close tells
+  // the consumer the recording is complete, so nothing may discard it afterwards.
+  function endChatThenCloseRecording(): void {
+    chatEnded = true;
+    deps.chat?.stop();
+    if (!discarded) deps.recording?.close(recordingKey);
   }
 
   async function run(opts: RunOptions = {}): Promise<MeetingResult> {
@@ -282,6 +318,7 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
           unreachable_channels: unreachable,
           reason: `${CONTROL_PLANE_UNREACHABLE}: control plane unreachable at boot (${unreachable.join(', ')}); refused to join`,
           exit_code: CONTROL_PLANE_UNREACHABLE_EXIT,
+          ...joinPath(),
         }).catch(() => { /* the channel that would carry this is the one that is down */ });
         return { exitCode: CONTROL_PLANE_UNREACHABLE_EXIT, status: 'failed', completionReason: 'join_failure' };
       }
@@ -361,8 +398,8 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
     } catch (e) {
       // Already admitted (the browser is seated in the meeting) → LEAVE before exiting, or we
       // strand a ghost participant. Best-effort; never masks the failure.
-      deps.recording?.close(recordingKey);
-      await deps.join.leave('pipeline_start_failed').catch(() => { /* best-effort */ });
+      await leaveMeeting('pipeline_start_failed');
+      endChatThenCloseRecording();
       unsubscribe();
       await emit('failed', { failure_stage: 'active', completion_reason: 'join_failure', reason: String(e), exit_code: 1 });
       return { exitCode: 1, status: 'failed', completionReason: 'join_failure' };
@@ -400,15 +437,8 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
       ]);
     }
     await deps.pipeline.stop().catch(() => { /* best-effort */ });
-    // A discarded recording gets no final signal: nothing of it is to be completed.
-    if (!discarded) deps.recording?.close(recordingKey);
-    // Bound the leave: a hung platform leave (e.g. a slow Zoom web-client teardown) must not stall
-    // the disposable worker past its SIGKILL grace — that would cut off the recording-master
-    // assembly + the `completed` callback flush. Best-effort, raced against an 8s cap.
-    await Promise.race([
-      deps.join.leave(reason).catch(() => { /* best-effort */ }),
-      new Promise<void>((resolve) => setTimeout(resolve, 8000)),
-    ]);
+    await leaveMeeting(reason);
+    endChatThenCloseRecording();
 
     console.error(`[bot] orchestrator: emitting completed (reason=${reason}, from=${cur})`);
     try {
@@ -448,5 +478,5 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
     return discarded !== null;
   }
 
-  return { run, handle, stop, discard, isDiscarded };
+  return { run, handle, stop, discard, markDiscarded, isDiscarded };
 }

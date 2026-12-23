@@ -40,6 +40,8 @@ export { JOIN_BROWSER_ARGS, getJoinBrowserArgs };
 export { TEAMS_CHAT_BUTTON_TIMEOUT_MS, openTeamsChatPane, sendTeamsChatMessage };
 // ...and keep a long-seated guest receiving it: reopen the pane, nudge the pointer.
 export { nudgeTeamsPointer, refreshTeamsChatPane };
+// The bot's chat texts as html, for a client that posts to the chat without a page.
+export { renderChatText } from "./msteams/chat-format";
 export type { TeamsChatFailure, TeamsChatOpenResult, TeamsChatSendResult };
 // Post into the Google Meet in-call chat once seated (the bot's join notice on Meet).
 export { GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, sendGoogleMeetChatMessage };

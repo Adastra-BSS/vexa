@@ -83,6 +83,14 @@ def test_meeting_bot_forwards_the_leave_policy_windows(monkeypatch):
     assert env["BOT_LEAVE_NOTICE_QUIET"] == "Quiet, leaving."
 
 
+def test_meeting_bot_forwards_the_teams_join_path(monkeypatch):
+    monkeypatch.setenv("BOT_TEAMS_JOIN_PATH", "acs")
+    assert default_registry().get("meeting-bot").base_env["BOT_TEAMS_JOIN_PATH"] == "acs"
+
+    monkeypatch.delenv("BOT_TEAMS_JOIN_PATH")
+    assert "BOT_TEAMS_JOIN_PATH" not in default_registry().get("meeting-bot").base_env
+
+
 def test_meeting_bot_forwards_the_join_notice_verbatim(monkeypatch):
     """The notice is multi-line legal text in two languages: it must reach the bot byte for byte,
     line breaks, quotes and diacritics included, and an empty one must not reach it at all."""

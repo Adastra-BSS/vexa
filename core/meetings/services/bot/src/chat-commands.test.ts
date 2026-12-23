@@ -27,6 +27,7 @@ function harness(over: Partial<Parameters<typeof createChatCommands>[0]> = {}) {
     botName: BOT,
     send: async (text) => { sent.push(text); actions.push(`send:${text}`); return { ok: true, timings: { button_ms: 0, input_ms: 0, delivery_ms: 40 } }; },
     onLeave: () => { actions.push('leave'); },
+    onDiscardRequested: () => { actions.push('marked'); },
     onDiscard: () => { actions.push('discard'); },
     emit: (event, fields = {}) => { events.push({ event, fields }); },
     now: () => clock,
@@ -90,14 +91,17 @@ async function main() {
     const { commands, actions } = harness();
     await commands.handle({ sender: 'Priya Nair', text: 'attend leave' });
     check('leave: reply first, then leave', JSON.stringify(actions) === JSON.stringify(['send:LEAVING', 'leave']), JSON.stringify(actions));
-    await commands.handle({ sender: 'Priya Nair', text: 'attend discard' });
     await commands.handle({ sender: 'Priya Nair', text: 'attend help' });
-    check('after leave nothing else is obeyed', actions.length === 2, JSON.stringify(actions));
+    await commands.handle({ sender: 'Priya Nair', text: 'attend leave' });
+    check('after leave, help and leave are no longer obeyed', actions.length === 2, JSON.stringify(actions));
+    await commands.handle({ sender: 'Priya Nair', text: 'attend discard' });
+    await commands.handle({ sender: 'Priya Nair', text: 'attend discard' });
+    check('after leave, a discard still counts, once', JSON.stringify(actions.slice(2)) === JSON.stringify(['marked', 'send:DISCARDING', 'discard']), JSON.stringify(actions));
   }
   {
     const { commands, actions, events } = harness();
     await commands.handle({ sender: 'Priya Nair', text: 'Attend Discard' });
-    check('discard: reply first, then discard', JSON.stringify(actions) === JSON.stringify(['send:DISCARDING', 'discard']), JSON.stringify(actions));
+    check('discard: marked at once, then the reply, then the end', JSON.stringify(actions) === JSON.stringify(['marked', 'send:DISCARDING', 'discard']), JSON.stringify(actions));
     check('discard is logged as a chat_command', events.some((e) => e.event === 'chat_command' && e.fields.command === 'discard' && e.fields.meeting_id === 9), JSON.stringify(events));
   }
   {

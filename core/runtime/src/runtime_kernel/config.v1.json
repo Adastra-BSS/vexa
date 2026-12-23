@@ -199,6 +199,15 @@
    ]
   },
   {
+   "key": "BOT_TEAMS_JOIN_PATH",
+   "class": "defaulted",
+   "default": "web_client",
+   "description": "how spawned bots join Teams meetings: web_client (the Teams web client) or acs (Azure Communication Services; meeting-api then needs ACS_ENDPOINT and ACS_CLIENT_ID). A bot given any other value ends failed; other platforms ignore it; forwarded to spawned bots when set",
+   "targets": [
+    "helm"
+   ]
+  },
+  {
    "key": "BOT_JOIN_NOTICE",
    "class": "defaulted",
    "default": "(unset - no notice)",

@@ -159,6 +159,19 @@ class MeetingRepo(Protocol):
         changed under them."""
         ...
 
+    async def attach_acs_user(self, *, meeting_id: int, acs_user_id: str) -> Optional[str]:
+        """Store ``meeting.data.acs_user_id`` unless the meeting already has one, under the row lock.
+        Returns the user the meeting has now, or ``None`` when the meeting is unknown or over."""
+        ...
+
+    async def detach_acs_user(self, *, meeting_id: int, acs_user_id: str) -> None:
+        """Drop ``meeting.data.acs_user_id`` if it still names this user."""
+        ...
+
+    async def list_ended_with_acs_user(self, *, limit: int) -> list[int]:
+        """Ids of completed or failed meetings that still hold ``acs_user_id``, oldest first."""
+        ...
+
     async def count_active_bots(self, *, user_id: int, exclude_meeting_id: Optional[int] = None) -> int:
         """Count the user's ACTIVE (non-terminal) bots for the max-bots quota (P3e).
 

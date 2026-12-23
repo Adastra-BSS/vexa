@@ -219,6 +219,10 @@ def build_production_app():
         from .calendar_sync import read_stamp
         return await read_stamp(redis_client, user_id, calendar_id)
 
+    from .acs_identity import build_acs_identity_from_env
+
+    acs_identity = build_acs_identity_from_env(meeting_repo)
+
     app = create_app(
         transcript_store=transcript_store,
         redis=segment_bus,
@@ -237,6 +241,7 @@ def build_production_app():
         transcript_finalizer=_transcript_finalizer,
         calendar_sync_now=_calendar_sync_now,
         calendar_sync_status=_calendar_sync_status,
+        acs_identity=acs_identity,
     )
 
     _attach_background_loops(
@@ -245,6 +250,7 @@ def build_production_app():
         system_webhook_sink=system_webhook_sink,
         session_factory=session_factory,
         storage=storage,
+        acs_identity=acs_identity,
     )
     return app
 
@@ -252,6 +258,7 @@ def build_production_app():
 def _attach_background_loops(
     app, transcript_store, segment_bus, redis_client, meeting_repo=None, runtime=None,
     service_authority=None, system_webhook_sink=None, session_factory=None, storage=None,
+    acs_identity=None,
 ) -> None:
     """Register the FastAPI lifespan that starts/stops the control-plane poll loops.
 
@@ -471,6 +478,9 @@ def _attach_background_loops(
             await reconcile_stale_stopping_sweep(
                 meeting_repo, runtime, _post_lifecycle, stop_grace=stop_grace, log=log,
             )
+            if acs_identity is not None:
+                # Ended meetings whose terminal event did not get their ACS user deleted.
+                await acs_identity.revoke_ended()
 
         while True:
             try:

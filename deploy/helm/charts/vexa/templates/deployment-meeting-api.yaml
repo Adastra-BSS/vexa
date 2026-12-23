@@ -157,6 +157,11 @@ spec:
               value: {{ .Values.meetingApi.azureStorageAccountUrl | default "" | quote }}
             - name: AZURE_STORAGE_CONTAINER
               value: {{ .Values.meetingApi.azureStorageContainer | default "vexa" | quote }}
+            # Azure Communication Services: where bots on the acs Teams join path get their identity.
+            - name: ACS_ENDPOINT
+              value: {{ .Values.meetingApi.acs.endpoint | default "" | quote }}
+            - name: ACS_CLIENT_ID
+              value: {{ .Values.meetingApi.acs.clientId | default "" | quote }}
             - name: LOG_LEVEL
               value: {{ .Values.meetingApi.logLevel | default "info" | quote }}
             # Authenticated-bot mode (deployment-scoped) — docs: /authenticated-bots.

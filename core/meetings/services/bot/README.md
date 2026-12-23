@@ -54,7 +54,8 @@ in `src/contracts.ts` and validated against the sealed registry goldens (`contra
 Unit/integration: `pnpm test` (chained `tsx` runs — no build step). Levels:
 **L1** config ajv goldens · **L2** orchestrator `lifecycle.v1` state machine (fake ports) — incl. the
 #530 reachability gate (both-channels-down ⇒ no join, exit 3, `control_plane_unreachable`; either-channel
-up ⇒ proceed) · **L3** transport adapters (lifecycle-http `emitReachable` reachability verdict ·
+up ⇒ proceed) · `acs-incident-replay`, past production failures replayed on the ACS client, with the known gaps
+listed as `SLIPS` · **L3** transport adapters (lifecycle-http `emitReachable` reachability verdict ·
 transcript-redis · acts-redis), pipeline lane, recording
 assembler, replay tape. **L4** (browser/capture/speak/upload legs) runs via the standalone harness in
 [`eval/`](./eval): `make -C eval run MEETING=<id>` drives a live Meet with synthetic speakers and an

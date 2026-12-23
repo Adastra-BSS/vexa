@@ -80,6 +80,9 @@ jobs:
         env: { ONNXRUNTIME_NODE_INSTALL: skip }
       - run: pnpm typecheck
       - run: pnpm build
+      # Tests that drive a real page skip themselves where no browser starts, which reads as a pass.
+      # Only the headless shell: no test here opens a window.
+      - run: pnpm --filter @vexa/acs-join exec playwright install --with-deps --only-shell chromium
       - run: pnpm test
 
   # THE required check — branch protection + merge queue watch this single context.

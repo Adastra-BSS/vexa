@@ -213,6 +213,23 @@ class InMemoryMeetingRepo:
             else:
                 m["data"][k] = v
 
+    async def attach_acs_user(self, *, meeting_id, acs_user_id) -> Optional[str]:
+        m = self._meetings.get(meeting_id)
+        if m is None or m["status"] in ("completed", "failed"):
+            return None
+        return m["data"].setdefault("acs_user_id", acs_user_id)
+
+    async def detach_acs_user(self, *, meeting_id, acs_user_id) -> None:
+        m = self._meetings.get(meeting_id)
+        if m is not None and m["data"].get("acs_user_id") == acs_user_id:
+            del m["data"]["acs_user_id"]
+
+    async def list_ended_with_acs_user(self, *, limit) -> list[int]:
+        return [
+            mid for mid, m in sorted(self._meetings.items())
+            if m["status"] in ("completed", "failed") and m["data"].get("acs_user_id")
+        ][:limit]
+
     async def get_meeting(self, meeting_id) -> Optional[dict]:
         row = self._meetings.get(meeting_id)
         # A COPY, like every other read: the spawn fence must observe committed row state, never

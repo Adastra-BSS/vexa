@@ -13,6 +13,14 @@ set -u
 
 export DISPLAY="${DISPLAY:-:99}"
 
+# A Teams meeting joined through ACS runs in a headless browser that plays and records inside its page:
+# it needs no display and no sound server. The same image and setting also serve the other platforms.
+needs_desktop() {
+  [ "${BOT_TEAMS_JOIN_PATH:-}" != "acs" ] || ! [[ "${VEXA_BOT_CONFIG:-}" =~ \"platform\"[[:space:]]*:[[:space:]]*\"teams\" ]]
+}
+
+start_desktop() {
+
 echo "[entrypoint] Starting Xvfb on ${DISPLAY}..."
 Xvfb "${DISPLAY}" -screen 0 1920x1080x24 >/tmp/xvfb.log 2>&1 &
 # Give Xvfb a moment to create the socket before anything attaches.
@@ -55,6 +63,13 @@ pactl set-source-mute virtual_mic 1 2>/dev/null || true
 pactl load-module module-null-sink sink_name=record_sink rate=48000 \
   sink_properties=device.description="MeetingRecordSink" 2>/dev/null || true
 pactl set-default-sink record_sink 2>/dev/null || true
+}
+
+# A worker that turns out to need the desktop after all runs this script again for just that part.
+if [ "${1:-}" = "desktop" ]; then start_desktop; exit 0; fi
+export BOT_ENTRYPOINT="${BASH_SOURCE[0]}"
+
+if needs_desktop; then start_desktop; else echo "[entrypoint] Teams over ACS: no display, no sound server"; fi
 
 # Run the worker from its package dir so the schema path (src→../../../contracts)
 # and the pnpm-linked workspace deps resolve. Always emit start + exit breadcrumbs

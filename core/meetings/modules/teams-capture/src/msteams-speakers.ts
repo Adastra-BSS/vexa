@@ -245,8 +245,14 @@ export function isGeneratedDefaultBotDisplayName(value: string): boolean {
  *  ("otter.ai", not "otter") because the bare word is also a surname. */
 export const DEFAULT_BOT_NAME_KEYWORDS: readonly string[] = [
   'notetaker', 'note taker', 'recorder', 'assistant', 'copilot', 'bot',
-  'fireflies.ai', 'otter.ai', 'read.ai', 'tl;dv', 'fathom',
+  'fireflies.ai', 'otter.ai', 'read.ai', 'tl;dv', 'tldv', 'fathom',
 ];
+
+/** Letters of other scripts that look like Latin ones. Notetakers use them to get past Teams' bot detection. */
+const LOOK_ALIKES: Record<string, string> = {
+  а: 'a', в: 'b', с: 'c', ԁ: 'd', е: 'e', һ: 'h', і: 'i', ј: 'j', к: 'k', м: 'm', о: 'o', р: 'p', ѕ: 's', т: 't', у: 'y', х: 'x',
+  α: 'a', ε: 'e', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x',
+};
 
 const WORD_CHAR = /[\p{L}\p{N}]/u;
 const LOWER = /\p{Ll}/u;
@@ -264,8 +270,8 @@ function isWordEdge(text: string, at: number): boolean {
 
 /** Does this display name read as another meeting bot? Case-insensitive whole-word match. */
 export function isBotDisplayName(name: string, keywords: readonly string[] = DEFAULT_BOT_NAME_KEYWORDS): boolean {
-  const text = String(name || '');
-  const lower = text.toLowerCase();
+  const text = String(name || '').replace(/\p{Cf}/gu, '');
+  const lower = text.toLowerCase().replace(/[\u0370-\u052f]/g, (letter) => LOOK_ALIKES[letter] ?? letter);
   // Lowercasing can change length for a few scripts; edges are then judged on the lowered text.
   const edges = lower.length === text.length ? text : lower;
   for (const raw of keywords) {

@@ -220,6 +220,14 @@ meetingApi:
   # azure.workload.identity/use: "true". Ignored when the connection string is also set.
   azureStorageAccountUrl: ""
   azureStorageContainer: "vexa"
+  # Azure Communication Services, for runtime.teamsJoinPath "acs": the resource's endpoint
+  # (https://<name>.<region>.communication.azure.com) and the client id of the managed identity that
+  # may create ACS users. meeting-api reaches it with workload identity (serviceAccount, podLabels):
+  # federate that identity to the same ServiceAccount. With either empty, meeting-api issues no ACS
+  # credential and an acs bot ends failed.
+  acs:
+    endpoint: ""
+    clientId: ""
   # Extra labels on the meeting-api Pod template (not the selector), e.g.
   # azure.workload.identity/use: "true" to have the AKS webhook inject the federated token.
   podLabels: {}
@@ -277,6 +285,10 @@ runtime:
   nobodyJoinedWindowMs: ""
   # Hard cap on the active phase (policy P8). Empty uses the bot's 12-hour default.
   maxActiveMs: ""
+  # How bots join Teams meetings: "web_client" (the Teams web client) or "acs" (Azure Communication
+  # Services, which needs meetingApi.acs). A bot whose ACS join fails before admission tries once more
+  # as a web client, so size bots for the web client on both. Other platforms ignore it.
+  teamsJoinPath: "web_client"
   # Message every bot posts once into the meeting chat right after admission (Teams), e.g. a
   # recording notice. Multi-line text is kept as is; empty posts nothing.
   joinNotice: ""

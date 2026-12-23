@@ -40,7 +40,7 @@ def test_declaration_loads_and_is_internally_consistent():
     decl = cp.load_declaration()
     assert decl["service"] == "meeting-api"
     caps = decl["capabilities"]
-    assert set(caps) == {"stt", "object_storage", "azure_object_storage"}
+    assert set(caps) == {"stt", "object_storage", "azure_object_storage", "acs_identity"}
     # the canonical capability carries the live auth probe (the silent-401 incident's fix)
     assert caps["stt"]["probe"]["kind"] == "http"
     # every capability-classed key resolves (load_declaration raises otherwise) and stt's members
@@ -50,6 +50,15 @@ def test_declaration_loads_and_is_internally_consistent():
     # required-explicit is exactly the A4 boot bar
     required = {k["key"] for k in decl["keys"] if k["class"] == "required-explicit"}
     assert required == {"ADMIN_TOKEN"}
+
+
+def test_acs_identity_needs_both_keys_and_only_helm_plumbs_them():
+    """ACS is reached with a pod's workload identity, which exists only on the helm surface."""
+    decl = cp.load_declaration()
+    members = {k["key"]: k for k in decl["keys"] if k.get("capability") == "acs_identity"}
+    assert set(members) == {"ACS_ENDPOINT", "ACS_CLIENT_ID"}
+    assert decl["capabilities"]["acs_identity"]["mode"] == "all"
+    assert all(k["targets"] == ["helm"] for k in members.values())
 
 
 def test_azure_object_storage_capability_is_declared_for_every_surface():

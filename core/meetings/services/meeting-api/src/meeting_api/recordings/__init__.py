@@ -42,6 +42,7 @@ from .service import (
     SIGNAL_MEDIA_TYPE,
     InvalidSignalTape,
     SessionNotFound,
+    _verify_meeting_token as verify_meeting_token,
     finalize_master,
     upload_chunk,
     upload_signal_tape,
@@ -59,6 +60,7 @@ __all__ = [
     "RecordingRepo",
     "Storage",
     "SessionNotFound",
+    "verify_meeting_token",
     # captured-signal tapes (O-TEL-1): the upload path + the keep-side budget janitor.
     "upload_signal_tape",
     "InvalidSignalTape",

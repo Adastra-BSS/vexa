@@ -1,5 +1,5 @@
 {
-  "_comment": "Category-B (weak-copyleft) dependencies allowed by exception under P17 / ADR-0004. Each entry is a deliberate, isolated, reviewed allowance — NOT a place to silence Cat-X (GPL/AGPL/source-available). `package` is matched by exact name OR name-prefix (covers per-platform variants). gate:licenses fails on any Cat-B dep not listed here.",
+  "_comment": "Category-B (weak-copyleft) dependencies allowed by exception under P17 / ADR-0004. Each entry is a deliberate, isolated, reviewed allowance — NOT a place to silence Cat-X (GPL/AGPL/source-available). `package` is matched by exact name OR name-prefix (covers per-platform variants). gate:licenses fails on any Cat-B dep not listed here. `proprietary` names single packages under their vendor's own terms, matched by exact name AND exact version, so an upgrade is reviewed again.",
   "categoryB": [
     {
       "package": "@img/sharp-libvips",
@@ -16,6 +16,17 @@
       "disposition": "Logged exception; dependency remains an isolated build/runtime package managed by pnpm.",
       "scope": "frontend build pipeline and Next CSS handling",
       "approved": "ADR-0004"
+    }
+  ],
+  "proprietary": [
+    {
+      "package": "@azure/communication-calling",
+      "version": "2.0.0",
+      "license": "Microsoft Software License Terms - Azure Communication Services Voice and Video Calling Client Library",
+      "reason": "The only published way for a browser client to join a Teams meeting through Azure Communication Services. No open-source implementation of that signalling exists to replace it with.",
+      "disposition": "Unmodified npm package, isolated behind @vexa/acs-join and loaded only when a bot is started with the ACS join path. It ships inside the bot image, so whoever redistributes that image has to check Microsoft's terms first; its LICENSE and NOTICES.txt stay with it.",
+      "scope": "@vexa/acs-join (runtime, bot image)",
+      "approved": "Named exception to ADR-0004 for this branch"
     }
   ]
 }

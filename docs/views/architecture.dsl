@@ -5,6 +5,7 @@ system meetings  # capture → transcribe → record; owns the raw transcript
   service desktop
   service meeting-api
   service mcp
+  module acs-join
   module buffer
   module capture-codec
   module gmeet-capture
@@ -79,6 +80,9 @@ system deploy  # deployment + execution-target registry
 system service-authority-system  # optional operator-owned admission and active-service authority; absent in stock OSS and never owns billing policy inside core
   service service-authority
 
+system acs-system  # optional operator-owned ACS resource for bots on the acs Teams join path; absent on the default web_client path
+  service acs
+
 system system-webhook-system  # optional operator-owned terminal-event consumer; absent in stock OSS and never selected from customer or meeting data
   service system-webhook
 
@@ -114,6 +118,7 @@ edges:
   meeting-api -req-> runtime  # POST /workloads spawn bot
   meeting-api -req-> admin-api  # GET /internal/calendar-configs discovers secret-gated calendar connections for sync and disconnect cleanup
   meeting-api -req-> service-authority  # optional signed service-authority.v1 admit/continue decision; unset is explicit OSS allow-all, configured failure is closed
+  meeting-api -req-> acs  # create one ACS user per meeting, issue its 24 h token, delete it when the meeting ends; workload identity, unset is no ACS
   meeting-api -req-> system-webhook  # optional signed terminal webhook.v1 delivery to a boot-frozen operator destination; customer webhook SSRF policy remains separate
   agent-api -read-> segments-stream  # XREADGROUP agent_copilot (proactive watcher)
   agent-api -req-> runtime  # POST /workloads spawn agent-worker

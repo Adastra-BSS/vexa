@@ -178,18 +178,18 @@ export function logoCameraInitScript(png: Buffer, fps: number = LOGO_CAMERA_FPS)
 }
 
 /**
- * The init script to install for a meeting on this platform, or null when it gets no logo camera.
+ * The picture for a meeting on this platform, or null when it gets no logo camera.
  * A picture that cannot be used means no camera, never a failed launch: the join then reports
  * that the pre-join screen offers no camera, and the bot joins without a picture. That holds for
  * the deployment's own image too. It does not fall back to the shipped logo, which would put
  * another brand's picture on a bot whose deployment asked for its own.
  */
-export function loadLogoCameraInitScript(
+export function loadLogoPicture(
   platform: Platform,
   env: NodeJS.ProcessEnv = process.env,
   imagePath: string = DEFAULT_LOGO_CAMERA_IMAGE,
   warn: (m: string) => void = (m) => console.warn(m),
-): string | null {
+): Buffer | null {
   if (!keepsCameraOnForLogo(platform, env)) return null;
   const own = (env[LOGO_CAMERA_IMAGE_ENV] || '').trim();
   if (own) {
@@ -200,14 +200,18 @@ export function loadLogoCameraInitScript(
       warn(`[LogoCamera] ${LOGO_CAMERA_IMAGE_ENV} (${own.length} characters) is not a base64 PNG, joining without a camera`);
       return null;
     }
-    return logoCameraInitScript(png);
+    return png;
   }
-  let png: Buffer;
   try {
-    png = readFileSync(imagePath);
+    return readFileSync(imagePath);
   } catch (error) {
     warn(`[LogoCamera] logo image ${imagePath} unreadable, joining without a camera: ${(error as Error).message}`);
     return null;
   }
-  return logoCameraInitScript(png);
+}
+
+/** The init script that makes the picture the camera of a web client's page, or null without one. */
+export function loadLogoCameraInitScript(...args: Parameters<typeof loadLogoPicture>): string | null {
+  const png = loadLogoPicture(...args);
+  return png && logoCameraInitScript(png);
 }

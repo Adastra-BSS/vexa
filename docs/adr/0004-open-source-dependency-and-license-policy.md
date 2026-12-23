@@ -27,7 +27,11 @@ largely to govern this; we adopt its posture and the ASF licence-category model.
 **pnpm's built-in licence index** (`pnpm licenses list --json`) — no extra dependency to vet, itself a P17
 win; the Python side adds `pip-licenses` when those deps grow. **Fail** on any Category X *and on any
 unclassified licence* (fail-safe); **require a logged exception** (`license-exceptions.json`) for every
-Category B. Emit an **SBOM** (SPDX 2.3) per release so the consumer's OSPO can audit —
+Category B. A proprietary package passes only as a named exception, by exact name **and exact version**
+(`proprietary` in the same file), so an upgrade fails until its terms are read again. There is one:
+`@azure/communication-calling`, Microsoft's client for joining a Teams meeting through Azure Communication
+Services, which has no open-source replacement. It ships in the bot image, so whoever redistributes that
+image checks Microsoft's terms first. Emit an **SBOM** (SPDX 2.3) per release so the consumer's OSPO can audit —
 `scripts/sbom.mjs` inventories the npm tree (the same pnpm index), the pip tree (from the committed
 `uv.lock`s), **and baked non-dependency artifacts the gate cannot see** (model weights, below); the
 `release-images` workflow runs it and its `validate` leg gates on the SBOM artifact, so no release

@@ -13,6 +13,7 @@ decision; Attend only sets the numbers it runs with and keeps a crash backstop.
 | P8 | Active phase reached its cap | 12 h | yes | `max_bot_time_exceeded` | none |
 | P4 | The call ended under the bot (host ended it) | immediate | none | `evicted` | none, `removal_kind: ended` |
 | P4a | The call dropped under the bot with no ending text: hangup button gone, roster empty and no remote audio, for 30 s (`BOT_CALL_LOST_WINDOW_MS`, 0 disables); or the page closed | 30 s | none | `evicted` | none, `removal_kind: connection_lost` |
+| P4b | The ACS call ended with a code of its own (Teams over ACS): the code decides between P4, P4a and P5; an unknown code is a normal end only when nobody but bots was there and nothing was heard for 30 s, a lost connection otherwise | immediate | none | `evicted` | none, `removal_kind` by code |
 | P5 | A participant removed the bot | immediate | none | `evicted` | none, `removal_kind: removed_by_participant` |
 | P9 | `attend leave` or `attend discard` in the chat | immediate | the existing reply | `stopped` (discard also sets `discarded`) | none |
 | P7 | Never admitted (lobby timeout) | 15 min | none | `awaiting_admission_timeout` | none |
@@ -28,6 +29,19 @@ Rules:
   P5, P9) and the cap resolve whichever signal arrives first.
 - A rule that does not produce a chat notice (P1, P4, P5, P9) leaves silently by design. P1 is the
   common case and would be noise.
+
+## Order of the leave
+
+1. The chat notice, when the row has one (up to 10 seconds).
+2. Capture and the page recorder stop.
+3. The bot leaves the meeting (up to 8 seconds).
+4. The chat stops being read.
+5. The recording is closed: the empty final part that completes it on the server is sent. A discarded
+   recording is never closed.
+6. The terminal event.
+
+A discard that arrives up to step 4 still counts, whatever ended the meeting. After it, a discard is
+not read.
 
 ## Chat notices
 
@@ -90,7 +104,8 @@ Consumers match on `left_alone` for the whole family of rules. The field `alone_
 ## Where it is implemented
 
 - Bot: `core/meetings/services/bot/src/aloneness.ts` (room and quiet rules),
-  `orchestrator.ts` (leave notice, end reasons), `index.ts` (texts, wiring, defaults).
+  `orchestrator.ts` (order of the leave, end reasons), `meeting-chat.ts` (notice texts),
+  `recording.ts` (the final part), `index.ts` (wiring, defaults).
 - Runtime forwarding: `core/runtime/src/runtime_kernel/config.v1.json` and `profiles.py`.
 - Attend: `src/capture_service/supervisor.py` (backstop), `src/common/config.py`,
   `config/stacks/{prod,dev}.yaml`, `scripts/deploy_vexa_aks.sh`, `deployments/capture-local/local_up.sh`.
