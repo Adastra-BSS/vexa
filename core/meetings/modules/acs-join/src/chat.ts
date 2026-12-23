@@ -17,20 +17,32 @@ const WRITTEN = /^(text|html|richtext)/i;
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
+/** A tag with its name, or a run of text. A bracket that completes no tag matches neither and is dropped:
+ *  one that somebody typed arrives as an entity. */
+const HTML_PIECE = /<(\/?)([a-z][a-z0-9]*)?[^<>]*>|[^<]+/gi;
+const LINE_END = /^(p|div|li|h[1-6]|tr)$/;
+
 /** The text of a chat message, a line per paragraph. A quoted message is left out: it is not what the
  *  sender says now. */
 export function htmlToText(html: string): string {
-  return html
-    .replace(/<blockquote[\s\S]*?<\/blockquote>/gi, '')
-    .replace(/<br\s*\/?>|<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
-    .replace(/<[^>]*>/g, '')
-    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, entity: string) => {
-      if (entity[0] !== '#') return ENTITIES[entity.toLowerCase()] ?? whole;
-      const point = /^#x/i.test(entity) ? parseInt(entity.slice(2), 16) : Number(entity.slice(1));
-      return point <= 0x10ffff ? String.fromCodePoint(point) : whole;
-    })
-    .replace(/ /g, ' ')
-    .trim();
+  let text = '';
+  let quotes = 0;
+  for (const [piece, closing, name] of html.matchAll(HTML_PIECE)) {
+    const tag = name?.toLowerCase();
+    if (tag === 'blockquote') quotes = Math.max(0, quotes + (closing ? -1 : 1));
+    else if (quotes > 0) continue;
+    else if (tag === 'br' || (tag && closing && LINE_END.test(tag))) text += '\n';
+    else if (closing === undefined) text += piece;
+  }
+  return decodeEntities(text).replace(/\u00a0/g, ' ').trim();
+}
+
+function decodeEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, entity: string) => {
+    if (entity[0] !== '#') return ENTITIES[entity.toLowerCase()] ?? whole;
+    const point = /^#x/i.test(entity) ? parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+    return point <= 0x10ffff ? String.fromCodePoint(point) : whole;
+  });
 }
 
 export interface AcsChatOptions {

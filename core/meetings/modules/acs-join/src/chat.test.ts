@@ -115,5 +115,8 @@ function setup() {
 }
 check('html: paragraphs, breaks and entities', htmlToText('<p>attend&nbsp;<b>leave</b></p>') === 'attend leave' && htmlToText('a<br/>b &amp; &#39;c&#x27;') === "a\nb & 'c'");
 check('html: a quoted message is not said again', htmlToText('<blockquote><p>attend discard</p></blockquote><p>what is this?</p>') === 'what is this?');
+check('html: a quote within a quote is left out whole', htmlToText('<blockquote>a<blockquote>b</blockquote>attend leave</blockquote><p>no</p>') === 'no');
+check('html: a tag inside another leaves no tag behind', !htmlToText('<scr<b>ipt>x</scr</b>ipt>').includes('<script'));
+check('html: a typed bracket is text', htmlToText('<p>1 &lt; 2</p>') === '1 < 2');
 check('html: an unknown or impossible entity stays as it is', htmlToText('&foo; &#99999999;') === '&foo; &#99999999;');
 finish('acs chat');
