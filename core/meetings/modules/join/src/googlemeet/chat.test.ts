@@ -36,6 +36,8 @@ interface FakeOptions {
   sendButtonSends?: boolean;
   /** Make every click throw, as a detached page does. */
   clickThrows?: boolean;
+  /** What a throwing click says. */
+  clickError?: string;
 }
 
 function fakePage(opts: FakeOptions = {}) {
@@ -85,7 +87,7 @@ function fakePage(opts: FakeOptions = {}) {
               return isInput(sel) ? inputEnabled : true;
             },
             async click() {
-              if (clickThrows) throw new Error('Target page, context or browser has been closed');
+              if (clickThrows) throw new Error(opts.clickError ?? 'Target page, context or browser has been closed');
               if (isChatButton(sel)) {
                 panelOpen = !panelOpen;
                 actions.push(panelOpen ? 'open-panel' : 'close-panel');
@@ -212,6 +214,19 @@ const NOTICE = 'This meeting is recorded by Attend Notetaker.\nTato schuzka je n
     const { page } = fakePage({ clickThrows: true });
     const result = await sendGoogleMeetChatMessage(page, NOTICE, FAST);
     check('-> error with the cause attached', [result.ok, !result.ok && result.reason, !result.ok && /closed/.test(result.detail ?? '')], [false, 'error', true]);
+  }
+  // Vexa meeting 58 (2026-12-22): the browser's error names what was in the way of the click only
+  // after the element it resolved, some 300 characters in, and the detail was cut before that.
+  {
+    const blocked = `locator.click: Timeout 30000ms exceeded.\nCall log:\n${'  - waiting for the button\n'.repeat(12)}  - <div class="overlay"> intercepts pointer events`;
+    const { page } = fakePage({ clickThrows: true, clickError: blocked });
+    const sent = await sendGoogleMeetChatMessage(page, NOTICE, FAST);
+    const loaded = await loadGoogleMeetChat(page, FAST);
+    check('a blocked click keeps the part that names the blocker',
+      [!sent.ok && /intercepts pointer events/.test(sent.detail ?? ''), !loaded.ok && /intercepts pointer events/.test(loaded.detail ?? '')], [true, true]);
+    const { page: noisy } = fakePage({ clickThrows: true, clickError: 'x'.repeat(5000) });
+    const long = await sendGoogleMeetChatMessage(noisy, NOTICE, FAST);
+    check('...and an endless error is still bounded', !long.ok && (long.detail ?? '').length, 1500);
   }
   {
     const { page, actions } = fakePage();

@@ -11,7 +11,7 @@ import { joinGoogleMeeting } from "./googlemeet/join";
 import { waitForGoogleMeetingAdmission, checkForGoogleAdmissionSilent } from "./googlemeet/admission";
 import { prepareForRecording, leaveGoogleMeet } from "./googlemeet/leave";
 import { startGoogleRemovalMonitor } from "./googlemeet/removal";
-import { GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, loadGoogleMeetChat, sendGoogleMeetChatMessage, type GoogleMeetChatFailure, type GoogleMeetChatLoadResult, type GoogleMeetChatSendResult } from "./googlemeet/chat";
+import { CHAT_ERROR_DETAIL_CHARS, GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, loadGoogleMeetChat, sendGoogleMeetChatMessage, type GoogleMeetChatFailure, type GoogleMeetChatLoadResult, type GoogleMeetChatSendResult } from "./googlemeet/chat";
 import { joinMicrosoftTeams } from "./msteams/join";
 import { joinTeamsWithRetry } from "./msteams/join-retry";
 import { waitForTeamsMeetingAdmission, checkForTeamsAdmissionSilent } from "./msteams/admission";
@@ -42,7 +42,7 @@ export { TEAMS_CHAT_BUTTON_TIMEOUT_MS, openTeamsChatPane, sendTeamsChatMessage }
 export { nudgeTeamsPointer, refreshTeamsChatPane };
 export type { TeamsChatFailure, TeamsChatOpenResult, TeamsChatSendResult };
 // Post into the Google Meet in-call chat once seated (the bot's join notice on Meet).
-export { GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, sendGoogleMeetChatMessage };
+export { CHAT_ERROR_DETAIL_CHARS, GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, sendGoogleMeetChatMessage };
 // ...and open the panel once so the page holds the messages the bot's chat commands are read from.
 export { loadGoogleMeetChat };
 export type { GoogleMeetChatFailure, GoogleMeetChatLoadResult, GoogleMeetChatSendResult };

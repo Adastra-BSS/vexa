@@ -25,6 +25,11 @@ import {
  *  nothing when Meet is quick; the join notice's own timeout still caps the whole post. */
 export const GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS = 60_000;
 
+/** How much of a browser error is kept. A blocked click names what was in its way only after the
+ *  element it resolved and its first retries, several hundred characters in. The text is the
+ *  browser's own account of the page's controls, never what people wrote in the chat. */
+export const CHAT_ERROR_DETAIL_CHARS = 1500;
+
 export type GoogleMeetChatFailure = "chat_disabled" | "input_not_found" | "not_rendered" | "error";
 
 /** Where a successful post spent its time: waiting for the chat toggle (0 when the panel was
@@ -146,7 +151,7 @@ export async function sendGoogleMeetChatMessage(
     }
     return { ok: true, format: "plain", ...(resent ? { resent: true } : {}), timings: { button_ms, input_ms, delivery_ms: Date.now() - typedAt } };
   } catch (e: any) {
-    return { ok: false, reason: "error", detail: String(e?.message || e).slice(0, 200) };
+    return { ok: false, reason: "error", detail: String(e?.message || e).slice(0, CHAT_ERROR_DETAIL_CHARS) };
   } finally {
     if (openedPanel) await openedPanel.click().catch(() => { /* best-effort: the post already counted */ });
   }
@@ -175,6 +180,6 @@ export async function loadGoogleMeetChat(page: ChatPage | Page, options: GoogleM
     await button.locator.click().catch(() => { /* best-effort: an open panel still feeds the reader */ });
     return input ? { ok: true } : { ok: false, reason: "input_not_found" };
   } catch (e: any) {
-    return { ok: false, reason: "error", detail: String(e?.message || e).slice(0, 200) };
+    return { ok: false, reason: "error", detail: String(e?.message || e).slice(0, CHAT_ERROR_DETAIL_CHARS) };
   }
 }
