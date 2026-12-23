@@ -7,7 +7,7 @@ import type { CallPage } from './call-page.js';
 import type { AcsCredential, ChatMessage, ChatPostResult, ChatResult } from './ports.js';
 import type { PageChatMessage, PageEvent } from './protocol.js';
 
-export const CHAT_POLL_MS = 15_000;
+export const CHAT_POLL_MS = 5_000;
 /** The thread takes the bot in some time after the call does, so the first use keeps trying for this long. */
 export const CHAT_READY_TIMEOUT_MS = 110_000;
 const CHAT_RETRY_MS = 5_000;
@@ -125,7 +125,7 @@ export function createAcsChat({ call, botName, renderHtml, sleep, now }: AcsChat
         const { page } = open();
         deliver = onMessage;
         void poll();
-        // Without live delivery the poll still brings every message, up to 15 s later.
+        // Without live delivery the poll still brings every message, up to 5 s later.
         await page.run('followChat', {});
         return { ok: true };
       } catch (e) { return unavailable(e); }

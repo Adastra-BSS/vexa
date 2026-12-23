@@ -6,6 +6,7 @@ import { CallClient, LocalVideoStream, type Call, type CallAgent, type RemoteAud
 import { AzureCommunicationTokenCredential, getIdentifierRawId, type CommunicationIdentifier } from '@azure/communication-common';
 import { ChatClient, type ChatThreadClient } from '@azure/communication-chat';
 import { createRecordingTap, type RecordingTap } from '@vexa/record-chunker';
+import { followLive } from './chat-live.js';
 import { COMMANDS_OBJECT, EVENT_BINDING, type PageChatMessage, type PageCommands, type PageEvent, type PageFailure } from '../protocol.js';
 
 const HANGUP_WAIT_MS = 4_000;
@@ -247,14 +248,8 @@ const commands: PageCommands = {
 
   async followChat() {
     if (!chatClient) throw new Error('the chat is not open');
-    chatClient.on('chatMessageReceived', (m) => report({
-      type: 'chat',
-      message: {
-        id: m.id, type: m.type, content: m.message, createdOn: new Date(m.createdOn).toISOString(),
-        senderId: idOf(m.sender), sender: m.senderDisplayName ?? '',
-      },
-    }));
-    await chatClient.startRealtimeNotifications();
+    try { await followLive(chatClient, (message) => report({ type: 'chat', message })); }
+    catch (e) { fault('chat_live', e); throw e; }
     return { ok: true };
   },
 

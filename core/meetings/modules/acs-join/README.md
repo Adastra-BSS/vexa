@@ -19,7 +19,7 @@ Two halves, one protocol ([`src/protocol.ts`](src/protocol.ts)):
 | `client.ts` | the join through the lobby, the end of the call, billed seat time |
 | `call-end.ts` | the table from Microsoft's end codes to removed / ended / connection lost; an unmapped code is a normal end only when the call had been empty and silent for 30 s |
 | `capture.ts` | recording, speaker turns, presence and the audio level, into the host's sinks |
-| `chat.ts` | the call's chat thread: live messages plus a 15 s poll, each delivered once |
+| `chat.ts` | the call's chat thread: live messages plus a 5 s poll, each delivered once |
 | `check.ts` | one join with nothing recorded, and a verdict: `pass`, `client_type_blocked`, `refused`, `timeout` |
 | `browser.ts`, `call-page.ts` | the headless browser, and the page served to it from memory |
 
