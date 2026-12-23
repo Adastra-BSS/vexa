@@ -162,6 +162,29 @@ check('platforms: Teams and Google Meet hear the chat commands, the rest do not'
     noReader.events.includes('chat_listen_failed') && !noReader.events.includes('chat_listening'), noReader);
 }
 
+// Vexa meeting 65 (2026-12-23): a dialog Meet had open over the call. The log says what became of it.
+{
+  const events: Array<{ event: string; fields: Record<string, unknown> }> = [];
+  const inv = { platform: 'google_meet', botName: 'Attend Notetaker', meeting_id: 65 } as unknown as Invocation;
+  const chat = meetingChatFor(inv, TEXTS as NodeJS.ProcessEnv, {} as never, { leave: () => {}, discard: () => {} }, {
+    driver: {
+      sendTeams: async () => ({ ok: true }),
+      sendMeet: async (_page, _text, options) => { options?.onDialog?.({ closed: true, by: 'escape', buttons: ['Got it'], chars: 50 }); return { ok: true }; },
+      openTeamsPane: async () => ({ ok: true }),
+      loadMeetChat: async () => ({ ok: true }),
+      startMeetReader: async () => true,
+      refreshTeamsPane: async () => ({ ok: true }),
+      nudgePointer: async () => true,
+    },
+    emit: (event, fields = {}) => { events.push({ event, fields }); },
+    startKeepalive: () => () => {},
+  });
+  await chat.afterAdmission?.post();
+  const dialog = events.find((e) => e.event === 'chat_dialog');
+  check('meet: a dialog closed on the way to a post is logged with what closed it',
+    dialog?.fields.meeting_id === 65 && dialog?.fields.by === 'escape' && dialog?.fields.closed === true, events.map((e) => e.event));
+}
+
 // A failed Teams pane is reported, as before.
 {
   const calls: string[] = [];

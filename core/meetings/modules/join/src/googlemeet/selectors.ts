@@ -488,6 +488,16 @@ export const googleChatButtonSelectors: string[] = [
   'button[aria-label*="Chat with everyone"]',
 ];
 
+// A modal dialog open over the call. Its backdrop takes every click meant for the toolbar. The
+// class is the open state of Meet's dialog as the bot's browser reported it with a guest from
+// outside the organisation in the call (Attend dev-rukhun, 2026-12-23); the roles are the standard
+// ones such a dialog carries.
+export const googleBlockingDialogSelectors: string[] = [
+  '.VfPpkd-Sx9Kwc-OWXEXe-FNFY6c',
+  '[role="dialog"][aria-modal="true"]',
+  '[role="alertdialog"]',
+];
+
 // The panel's compose box. The Send button carries the same label, so these name the textarea.
 export const googleChatInputSelectors: string[] = [
   'textarea[aria-label="Send a message"]',

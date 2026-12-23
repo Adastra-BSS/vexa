@@ -38,6 +38,8 @@ interface FakeOptions {
   clickThrows?: boolean;
   /** What a throwing click says. */
   clickError?: string;
+  /** A modal dialog Meet opened over the call: its buttons, and what closes it. */
+  dialog?: { buttons: string[]; escapeCloses?: boolean; buttonCloses?: boolean };
 }
 
 function fakePage(opts: FakeOptions = {}) {
@@ -48,8 +50,23 @@ function fakePage(opts: FakeOptions = {}) {
   let composed = '';
   let delivered = 0;
   const actions: string[] = [];
-  const dom = new JSDOM('<!doctype html><html><body><div id="panel"></div><div id="list"></div></body></html>');
+  const dom = new JSDOM('<!doctype html><html><body><div id="dialogs"></div><div id="panel"></div><div id="list"></div></body></html>');
   const doc = dom.window.document;
+  // jsdom lays nothing out; everything in this fake's DOM is on screen.
+  dom.window.Element.prototype.getClientRects = function () { return [{}] as unknown as DOMRectList; };
+  let dialogOpen = Boolean(opts.dialog);
+  const renderDialog = () => {
+    doc.getElementById('dialogs')!.innerHTML = dialogOpen
+      ? `<div class="VfPpkd-Sx9Kwc VfPpkd-Sx9Kwc-OWXEXe-FNFY6c"><div role="dialog" aria-modal="true"><p>Dana Guest is from outside your organization</p>${
+        opts.dialog!.buttons.map((b) => `<button>${b}</button>`).join('')}</div></div>`
+      : '';
+    for (const button of Array.from(doc.querySelectorAll('#dialogs button'))) {
+      button.addEventListener('click', () => {
+        actions.push(`dialog-button:${button.textContent}`);
+        if (opts.dialog!.buttonCloses ?? true) { dialogOpen = false; renderDialog(); }
+      });
+    }
+  };
   const render = () => {
     // The typed text goes into the textarea's value, as in a browser; its textContent stays empty.
     doc.getElementById('panel')!.innerHTML = panelOpen && inputInPanel
@@ -59,6 +76,7 @@ function fakePage(opts: FakeOptions = {}) {
     if (box) box.value = composed;
   };
   render();
+  renderDialog();
 
   const buttonShown = () => chatButton === 'present' && waits >= (opts.buttonAfterWaits ?? 0);
   const isChatButton = (sel: string) => googleChatButtonSelectors.includes(sel);
@@ -88,6 +106,7 @@ function fakePage(opts: FakeOptions = {}) {
             },
             async click() {
               if (clickThrows) throw new Error(opts.clickError ?? 'Target page, context or browser has been closed');
+              if (dialogOpen) throw new Error('locator.click: Timeout 30000ms exceeded. <div> subtree intercepts pointer events');
               if (isChatButton(sel)) {
                 panelOpen = !panelOpen;
                 actions.push(panelOpen ? 'open-panel' : 'close-panel');
@@ -107,6 +126,7 @@ function fakePage(opts: FakeOptions = {}) {
       async insertText(text: string) { composed += text; actions.push(`type:${text}`); render(); },
       async press(key: string) {
         actions.push(`press:${key}`);
+        if (key === 'Escape') { if (dialogOpen && opts.dialog!.escapeCloses) { dialogOpen = false; renderDialog(); } return; }
         if (key === 'Shift+Enter') { composed += '\n'; render(); return; }
         if (key === 'Enter' && enterSends) deliver();
       },
@@ -265,6 +285,50 @@ const NOTICE = 'This meeting is recorded by Attend Notetaker.\nTato schuzka je n
     const result = await loadGoogleMeetChat(page, FAST);
     check('a click that fails -> error with the cause, never a throw',
       [result.ok, !result.ok && result.reason, !result.ok && /closed/.test(result.detail ?? '')], [false, 'error', true]);
+  }
+
+  // Attend dev-rukhun, 2026-12-23, Vexa meeting 65: with a guest from outside the organisation in
+  // the call, Meet had a modal dialog open on the bot's page. Its backdrop took every click, so the
+  // bot could post neither a reply nor (meeting 58) its join notice.
+  console.log('\n=== a dialog Meet opened over the call ===');
+  {
+    const seen: unknown[] = [];
+    const { page, actions, messages } = fakePage({ dialog: { buttons: ['Got it'], escapeCloses: true } });
+    const result = await sendGoogleMeetChatMessage(page, NOTICE, { ...FAST, onDialog: (d) => seen.push(d) });
+    check('Escape closes it and the message is posted', [result.ok, messages().length, actions[0]], [true, 1, 'press:Escape']);
+    check('...and it is reported by its buttons and size, never its text', seen, [{ closed: true, by: 'escape', buttons: ['Got it'], chars: 50 }]);
+  }
+  {
+    const seen: Array<{ by: string | null }> = [];
+    const { page, actions } = fakePage({ dialog: { buttons: ['Got it'] } });
+    const result = await sendGoogleMeetChatMessage(page, NOTICE, { ...FAST, onDialog: (d) => seen.push(d) });
+    check('a dialog Escape leaves open is closed by its harmless button', [result.ok, actions.includes('dialog-button:Got it'), seen[0]?.by], [true, true, 'button']);
+  }
+  {
+    const seen: unknown[] = [];
+    const { page, actions } = fakePage({ dialog: { buttons: ['Leave call', 'Stay'] } });
+    const result = await sendGoogleMeetChatMessage(page, NOTICE, { ...FAST, onDialog: (d) => seen.push(d) });
+    check('a dialog with other buttons is never clicked', actions.filter((a) => a.startsWith('dialog-button:')), []);
+    check('...the post fails at once and names the dialog',
+      [!result.ok && result.reason, !result.ok && result.detail], ['chat_disabled', 'a dialog covers the call: buttons=[Leave call | Stay] chars=58']);
+    check('...and it is reported as left open', seen, [{ closed: false, by: null, buttons: ['Leave call', 'Stay'], chars: 58 }]);
+  }
+  {
+    const { page } = fakePage({ dialog: { buttons: ['Got it'], buttonCloses: false } });
+    const result = await sendGoogleMeetChatMessage(page, NOTICE, FAST);
+    check('a dialog its button does not close fails the post', !result.ok && result.reason, 'chat_disabled');
+  }
+  {
+    const { page, isPanelOpen } = fakePage({ dialog: { buttons: ['OK'], escapeCloses: true } });
+    check('loading the chat for the reader closes a dialog too', [await loadGoogleMeetChat(page, FAST), isPanelOpen()], [{ ok: true }, false]);
+    const blocked = fakePage({ dialog: { buttons: ['Stay'] } });
+    const result = await loadGoogleMeetChat(blocked.page, FAST);
+    check('...and says so when it cannot', !result.ok && result.reason, 'chat_disabled');
+  }
+  {
+    const { page, actions } = fakePage();
+    await sendGoogleMeetChatMessage(page, NOTICE, FAST);
+    check('no dialog, no Escape', actions.includes('press:Escape'), false);
   }
 
   console.log(`\n=== summary: ${passed} passed, ${failed} failed ===`);

@@ -21,7 +21,7 @@
  * Any other platform has no chat sender, so a notice configured there is reported as failed with
  * `unsupported_platform` rather than skipped silently, and nobody's chat is read.
  */
-import { loadGoogleMeetChat, nudgeTeamsPointer, openTeamsChatPane, refreshTeamsChatPane, sendGoogleMeetChatMessage, sendTeamsChatMessage } from '@vexa/join';
+import { loadGoogleMeetChat, type GoogleMeetDialogReport, nudgeTeamsPointer, openTeamsChatPane, refreshTeamsChatPane, sendGoogleMeetChatMessage, sendTeamsChatMessage } from '@vexa/join';
 import type { BrowserSession } from './capture-bridge.js';
 import { createChatCommands, resolveChatCommandTexts, serialTasks, serializeSends, type ChatCommands } from './chat-commands.js';
 import { resolveChatKeepalive, startChatKeepalive, type ChatKeepaliveOptions, type ChatRefreshResult } from './chat-keepalive.js';
@@ -37,9 +37,9 @@ type PaneResult = { ok: true } | { ok: false; reason: string; detail?: string };
 /** The page drivers the chat runs on (@vexa/join), injectable so the wiring is tested offline. */
 export interface MeetingChatDriver {
   sendTeams(page: ChatPage, text: string, options?: { keepOpen?: boolean; onReveal?: (moved: boolean) => void }): Promise<NoticeSendResult>;
-  sendMeet(page: ChatPage, text: string): Promise<NoticeSendResult>;
+  sendMeet(page: ChatPage, text: string, options?: { onDialog?: (dialog: GoogleMeetDialogReport) => void }): Promise<NoticeSendResult>;
   openTeamsPane(page: ChatPage, options?: { onReveal?: (moved: boolean) => void }): Promise<PaneResult>;
-  loadMeetChat(page: ChatPage): Promise<PaneResult>;
+  loadMeetChat(page: ChatPage, options?: { onDialog?: (dialog: GoogleMeetDialogReport) => void }): Promise<PaneResult>;
   /** Start the Meet chat reader on the page; false when the page cannot host one. */
   startMeetReader(page: ChatPage): Promise<boolean>;
   refreshTeamsPane(page: ChatPage, options?: { onReveal?: (moved: boolean) => void }): Promise<ChatRefreshResult>;
@@ -48,9 +48,9 @@ export interface MeetingChatDriver {
 
 const joinDriver: MeetingChatDriver = {
   sendTeams: (page, text, options) => sendTeamsChatMessage(page, text, options),
-  sendMeet: (page, text) => sendGoogleMeetChatMessage(page, text),
+  sendMeet: (page, text, options) => sendGoogleMeetChatMessage(page, text, options),
   openTeamsPane: (page, options) => openTeamsChatPane(page, options),
-  loadMeetChat: (page) => loadGoogleMeetChat(page),
+  loadMeetChat: (page, options) => loadGoogleMeetChat(page, options),
   startMeetReader: (page) => startMeetChatReader(page),
   refreshTeamsPane: (page, options) => refreshTeamsChatPane(page, options),
   nudgePointer: (page, step) => nudgeTeamsPointer(page, step),
@@ -90,10 +90,13 @@ export function meetingChatFor(
   const listening = hearsChatCommands(inv.platform) && Boolean(texts.help);
   const run = serialTasks();
   const onChatReveal = (moved: boolean) => emit('chat_pane_revealed', { meeting_id: inv.meeting_id, moved });
+  // A dialog Meet had open over the call when the bot went to post: what closed it, or that it
+  // stayed. Button labels and a length only - the dialog's text can name a participant.
+  const onDialog = (dialog: GoogleMeetDialogReport) => emit('chat_dialog', { meeting_id: inv.meeting_id, ...dialog });
   const post = teams
     ? (text: string) => driver.sendTeams(page, text, { keepOpen: listening, onReveal: onChatReveal })
     : meet
-      ? (text: string) => driver.sendMeet(page, text)
+      ? (text: string) => driver.sendMeet(page, text, { onDialog })
       : async (): Promise<NoticeSendResult> => ({ ok: false, reason: 'unsupported_platform' });
   const send = serializeSends<NoticeSendResult>(post, run);
   // Whether the notice went out, which on Meet also means the chat panel has been opened.
@@ -131,7 +134,7 @@ export function meetingChatFor(
       // button under a post, and the reader on the page that now holds whatever was there.
       let meetChat: PaneResult | undefined;
       if (meet && commands) {
-        meetChat = await run(() => driver.loadMeetChat(page));
+        meetChat = await run(() => driver.loadMeetChat(page, { onDialog }));
         if (meetChat.ok) meetChat = await reader();
       }
       const loadedBeforeNotice = meetChat?.ok === true;

@@ -11,7 +11,7 @@ import { joinGoogleMeeting } from "./googlemeet/join";
 import { waitForGoogleMeetingAdmission, checkForGoogleAdmissionSilent } from "./googlemeet/admission";
 import { prepareForRecording, leaveGoogleMeet } from "./googlemeet/leave";
 import { startGoogleRemovalMonitor } from "./googlemeet/removal";
-import { CHAT_ERROR_DETAIL_CHARS, GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, loadGoogleMeetChat, sendGoogleMeetChatMessage, type GoogleMeetChatFailure, type GoogleMeetChatLoadResult, type GoogleMeetChatSendResult } from "./googlemeet/chat";
+import { CHAT_ERROR_DETAIL_CHARS, GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, loadGoogleMeetChat, sendGoogleMeetChatMessage, type GoogleMeetChatFailure, type GoogleMeetChatLoadResult, type GoogleMeetDialogReport, type GoogleMeetChatSendResult } from "./googlemeet/chat";
 import { joinMicrosoftTeams } from "./msteams/join";
 import { joinTeamsWithRetry } from "./msteams/join-retry";
 import { waitForTeamsMeetingAdmission, checkForTeamsAdmissionSilent } from "./msteams/admission";
@@ -45,7 +45,7 @@ export type { TeamsChatFailure, TeamsChatOpenResult, TeamsChatSendResult };
 export { CHAT_ERROR_DETAIL_CHARS, GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, sendGoogleMeetChatMessage };
 // ...and open the panel once so the page holds the messages the bot's chat commands are read from.
 export { loadGoogleMeetChat };
-export type { GoogleMeetChatFailure, GoogleMeetChatLoadResult, GoogleMeetChatSendResult };
+export type { GoogleMeetChatFailure, GoogleMeetChatLoadResult, GoogleMeetChatSendResult, GoogleMeetDialogReport };
 // How a Teams stay ended: a participant removed the bot, or the call went away under it.
 export type { TeamsRemovalKind };
 
