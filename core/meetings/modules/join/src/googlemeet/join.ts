@@ -29,6 +29,30 @@ export class AuthSessionError extends AdmissionError {
 }
 
 /**
+ * The signed-in join, or the guest join when Google no longer accepts the session and the embedder
+ * asked for that (`guestFallback`). A saved session ends on Google's side at a time nothing on
+ * the bot's side can read, and a meeting recorded by a guest is worth more than one not recorded;
+ * `onSessionEnded` is how somebody learns the session needs renewing. Only a signed-out verdict
+ * falls back: any other failure of the signed-in join is not the session's fault and stands.
+ */
+export async function joinSignedInOrAsGuest(opts: {
+  signedIn: () => Promise<void>;
+  asGuest: () => Promise<void>;
+  forgetSession: () => Promise<void>;
+  guestFallback: boolean;
+  onSessionEnded: (reason: string) => void;
+}): Promise<void> {
+  try {
+    await opts.signedIn();
+  } catch (e) {
+    if (!(e instanceof AuthSessionError) || !opts.guestFallback) throw e;
+    opts.onSessionEnded(e.message);
+    await opts.forgetSession();
+    await opts.asGuest();
+  }
+}
+
+/**
  * Signed-out guard probe (authenticated mode): a guest lobby renders a name
  * input; a signed-in lobby never does, in any locale. Structural
  * (jsname/attribute) selectors carry the detection so it cannot fail open on a
@@ -628,7 +652,25 @@ export async function joinGoogleMeeting(
     },
     log,
   };
-  await withMeetLinkRetry(() => (botConfig.authenticated ? joinSignedIn() : joinAsGuest()), meetLinkRetry);
+  const asGuest = () => withMeetLinkRetry(joinAsGuest, { ...meetLinkRetry, signedOut: undefined });
+  if (!botConfig.authenticated) {
+    await asGuest();
+  } else {
+    await joinSignedInOrAsGuest({
+      signedIn: () => withMeetLinkRetry(joinSignedIn, meetLinkRetry),
+      asGuest,
+      // Cookies Google no longer accepts would send the guest lobby to the sign-in page as well.
+      forgetSession: async () => {
+        await page.context().clearCookies();
+        await meetLinkRetry.reopen();
+      },
+      guestFallback: Boolean(botConfig.guestFallback),
+      onSessionEnded: (reason) => {
+        log(`The saved Google session is no longer accepted (${reason}); joining as a guest instead.`);
+        botConfig.onSessionEnded?.(reason);
+      },
+    });
+  }
 
   async function joinSignedIn(): Promise<void> {
     // Authenticated flow: browser is logged into Google, skip name input

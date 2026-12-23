@@ -10,6 +10,7 @@
 import {
   GOOGLE_SESSION_ENV,
   GoogleSessionError,
+  fallsBackToGuest,
   joinsSignedInToGoogle,
   loadGoogleSession,
 } from './google-session.js';
@@ -75,6 +76,12 @@ check('so is one on a subdomain, whatever its case',
 check('a Meet bot with a session takes the signed-in lobby', joinsSignedInToGoogle('google_meet', env(SIGNED_IN)));
 check('a Meet bot without one takes the guest lobby', !joinsSignedInToGoogle('google_meet', env()));
 check('a Teams bot never does', !joinsSignedInToGoogle('teams', env(SIGNED_IN)));
+
+console.log('fallsBackToGuest');
+check('a Meet bot on a saved session joins as a guest when the session has ended', fallsBackToGuest('google_meet', false, env(SIGNED_IN)));
+check('a bot on a restored browser profile does not: that mode fails closed', !fallsBackToGuest('google_meet', true, env(SIGNED_IN)));
+check('a bot without a session has nothing to fall back from', !fallsBackToGuest('google_meet', false, env()));
+check('a Teams bot never does', !fallsBackToGuest('teams', false, env(SIGNED_IN)));
 
 console.log(`\n${failed === 0 ? 'all passed' : `${failed} failed`}`);
 if (failed) process.exit(1);

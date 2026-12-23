@@ -17,6 +17,9 @@ export interface BotConfig {
   /** meeting passcode (zoom passcode screen / jitsi room password) */
   passcode?: string;
   authenticated?: boolean;
+  /** google_meet: join as a guest when the signed-in session is no longer accepted. */
+  guestFallback?: boolean;
+  onSessionEnded?: (reason: string) => void;
   uiInteractionMode?: "humanized" | "synthetic";
   automaticLeave?: {
     waitingRoomTimeout: number;
