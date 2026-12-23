@@ -8,5 +8,5 @@
     "skipLibCheck": true
   },
   "include": ["src/**/*"],
-  "exclude": ["src/**/*.test.ts", "src/test-page.ts"]
+  "exclude": ["src/**/*.test.ts", "src/test-page.ts", "src/page/stand-in-sdk.ts"]
 }

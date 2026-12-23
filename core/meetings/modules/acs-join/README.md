@@ -39,5 +39,6 @@ Front door: [`src/index.ts`](src/index.ts).
 ## Verify
 `pnpm --filter @vexa/acs-join run build` then `pnpm --filter @vexa/acs-join test`. The Node half is tested
 over a fake page. `call-page.boundary.test.ts` runs the built page in a real headless chromium, without a
-call, and says so when it has to skip. The join itself is only provable in a real meeting.
+call, and says so when it has to skip. `call-page-incidents.boundary.test.ts` does the same over a stand-in for the
+SDK (`page/stand-in-sdk.ts`) and plays sound and hang failures. The join itself is only provable in a real meeting.
 Covered by `gate:node`, `gate:isolation`, `gate:exports`, `gate:readme`.

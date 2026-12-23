@@ -16,7 +16,7 @@
   ],
   "scripts": {
     "build": "tsc && node build-page.mjs",
-    "test": "tsx src/client.test.ts && tsx src/chat.test.ts && tsx src/page/chat-live.test.ts && tsx src/call-end.test.ts && tsx src/check.test.ts && tsx src/call-page.boundary.test.ts && node scripts/check-sdk-pins.mjs",
+    "test": "tsx src/client.test.ts && tsx src/chat.test.ts && tsx src/page/chat-live.test.ts && tsx src/call-end.test.ts && tsx src/check.test.ts && tsx src/call-page.boundary.test.ts && tsx src/call-page-incidents.boundary.test.ts && node scripts/check-sdk-pins.mjs",
     "check:isolation": "node scripts/check-isolation.js && node scripts/check-sdk-pins.mjs"
   },
   "dependencies": {
