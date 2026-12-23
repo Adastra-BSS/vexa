@@ -28,13 +28,15 @@ const isKnownLoss = ({ code, subCode }: CallEndCode): boolean =>
 
 export function removalKind({ code, subCode }: CallEndCode, evidence: EndEvidence): RemovalKind {
   if (subCode !== undefined && REMOVED_SUBCODES.has(subCode)) return 'removed_by_participant';
-  if (subCode !== undefined && ENDED_SUBCODES.has(subCode)) return 'ended';
+  if (isMeetingEnd({ subCode })) return 'ended';
   if (isKnownLoss({ code, subCode })) return 'connection_lost';
   const since = evidence.now - EVIDENCE_WINDOW_MS;
   const empty = evidence.emptySince !== undefined && evidence.emptySince <= since;
   const silent = evidence.lastHeardAt === undefined || evidence.lastHeardAt <= since;
   return empty && silent ? 'ended' : 'connection_lost';
 }
+
+export const isMeetingEnd = ({ subCode }: CallEndCode): boolean => subCode !== undefined && ENDED_SUBCODES.has(subCode);
 
 /** Someone in the meeting refused the bot while it waited: a denial, or its removal from the lobby. */
 export function isLobbyDenial({ subCode }: CallEndCode): boolean {
@@ -45,7 +47,8 @@ export function isLobbyDenial({ subCode }: CallEndCode): boolean {
  *  person's refusal, so there only a known loss counts, or an end that no code came with. */
 export function isClientFailure(end: CallEndCode, lobby: boolean): boolean {
   const { code, subCode } = end;
-  if (subCode !== undefined && (REMOVED_SUBCODES.has(subCode) || ENDED_SUBCODES.has(subCode))) return false;
+  if (subCode !== undefined && REMOVED_SUBCODES.has(subCode)) return false;
+  if (isMeetingEnd(end)) return false;
   return !lobby || isKnownLoss(end) || (code === undefined && subCode === undefined);
 }
 

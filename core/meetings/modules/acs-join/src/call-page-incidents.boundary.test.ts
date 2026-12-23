@@ -82,12 +82,10 @@ const cases: Case[] = [
   },
   {
     what: 'the SDK is not ready with the sound at the first try: heard within 15 s',
-    slips: 'the page asks once and not again until the streams change',
     async play(s) { await s.act('standIn.addStream(1)'); await capture(s); return s.heard(15_000); },
   },
   {
     what: 'the browser cannot build a recorder: the start of the capture fails',
-    slips: 'the recorder gives up silently and the capture reports success',
     async play(s) {
       await s.act("MediaRecorder = class { static isTypeSupported() { return true; } constructor() { throw new Error('no encoder'); } }");
       return !(await capture(s)).ok || s.faulted();
@@ -95,12 +93,13 @@ const cases: Case[] = [
   },
   {
     what: 'the recorder stops by itself mid-call: it goes on, or the page says so',
-    slips: 'the recording ends with a normal final part while the bot stays in the call',
     async play(s) {
       await s.act('{ const start = MediaRecorder.prototype.start; MediaRecorder.prototype.start = function (...a) { window.recorder = this; return start.apply(this, a); }; }');
       await s.act('standIn.addStream()'); await capture(s);
       await within(5_000, () => s.events.some((e) => e.type === 'chunk'));
-      await s.act('window.recorder.stop()'); await sleep(1_500); s.forget();
+      await s.act('window.recorder.stop()'); await sleep(1_500);
+      if (s.faulted()) return true;
+      s.forget();
       return within(10_000, () => s.faulted() || s.events.some((e) => e.type === 'chunk'));
     },
   },

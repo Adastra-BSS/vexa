@@ -11,6 +11,8 @@ import { COMMANDS_OBJECT, EVENT_BINDING, type PageChatMessage, type PageCommands
 
 const HANGUP_WAIT_MS = 4_000;
 const LEVEL_INTERVAL_MS = 500;
+const ATTACH_RETRY_MS = 2_000;
+const RECORDER_START_MS = 3_000;
 const CHAT_PAGE_SIZE = 50;
 /** Enough for a still picture, and cheap to encode. */
 const PICTURE_FPS = 5;
@@ -60,6 +62,7 @@ function watchParticipant(participant: RemoteParticipant): void {
  *  there, so a recording has one timeline however often the meeting's own stream comes and goes. */
 interface AudioMix { context: AudioContext; analyser: AnalyserNode; output: MediaStreamAudioDestinationNode }
 let mix: AudioMix | undefined;
+const attaching = new Set<RemoteAudioStream>();
 const sources = new Map<RemoteAudioStream, { nodes: MediaStreamAudioSourceNode[]; element: HTMLAudioElement }>();
 let levelTimer: ReturnType<typeof setInterval> | undefined;
 let recorder: RecordingTap | undefined;
@@ -82,10 +85,25 @@ async function openMix(): Promise<AudioMix> {
   return mix;
 }
 
+const inTheCall = (stream: RemoteAudioStream): boolean => call?.remoteAudioStreams.includes(stream) ?? false;
+
+/** The stream's sound, asked for until the SDK has it or the stream is gone. */
+async function mediaOf(stream: RemoteAudioStream): Promise<MediaStream | undefined> {
+  for (let told = false; inTheCall(stream);) {
+    try { return await stream.getMediaStream(); } catch (e) {
+      if (!told) fault('audio', e);
+      told = true;
+      await new Promise((resolve) => { setTimeout(resolve, ATTACH_RETRY_MS); });
+    }
+  }
+  return undefined;
+}
+
 async function attach(stream: RemoteAudioStream): Promise<void> {
-  if (!mix || sources.has(stream)) return;
-  const media = await stream.getMediaStream();
-  if (sources.has(stream)) return;
+  if (!mix || sources.has(stream) || attaching.has(stream)) return;
+  attaching.add(stream);
+  const media = await mediaOf(stream).finally(() => attaching.delete(stream));
+  if (!media || !inTheCall(stream)) return;
   // Chromium feeds a remote WebRTC stream into WebAudio only while a media element plays it too.
   const element = document.createElement('audio');
   element.muted = true;
@@ -210,16 +228,23 @@ const commands: PageCommands = {
     attachAll();
     if (!levelTimer) reportLevel(audio);
     if (timesliceMs && !recorder) {
-      recorder = createRecordingTap({
+      let started = false;
+      let onStart = (): void => { /* nobody waits yet */ };
+      const tap = createRecordingTap({
         stream: audio.output.stream,
         timesliceMs,
-        onStarted: () => report({ type: 'recording-started', at: Date.now() }),
+        onStarted: () => { started = true; onStart(); report({ type: 'recording-started', at: Date.now() }); },
         onChunk: async ({ chunkSeq, isFinal, mimeType, base64 }) => {
+          if (isFinal && recorder === tap) fault('recorder', 'the recorder stopped by itself');
           await emit({ type: 'chunk', seq: chunkSeq, isFinal, mimeType, base64 });
           return true;
         },
       });
-      await recorder.start();
+      recorder = tap;
+      await tap.start();
+      // The tap logs a recorder it cannot build and returns, so only the start itself tells.
+      if (!started) await new Promise<void>((resolve) => { onStart = resolve; setTimeout(resolve, RECORDER_START_MS); });
+      if (!started) { recorder = undefined; await tap.stop(); throw new Error('the recorder did not start'); }
     }
     return { ok: true };
   },

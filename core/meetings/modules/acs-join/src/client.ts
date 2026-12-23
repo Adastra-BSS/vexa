@@ -6,7 +6,7 @@ import { isBotDisplayName } from '@vexa/teams-capture';
 import type { Page } from 'playwright';
 import { AUDIBLE_PEAK, createAcsCapture } from './capture.js';
 import { createAcsChat } from './chat.js';
-import { describeEnd, isClientFailure, isLobbyDenial, removalKind, type CallEndCode } from './call-end.js';
+import { describeEnd, isClientFailure, isLobbyDenial, isMeetingEnd, removalKind, type CallEndCode } from './call-end.js';
 import { openCallPage, type CallPage } from './call-page.js';
 import { MeetingClosedError, type AcsCredential, type AcsMeetingClient, type JoinResult, type Log, type RemovalKind } from './ports.js';
 import type { PageEvent } from './protocol.js';
@@ -14,6 +14,13 @@ import type { PageEvent } from './protocol.js';
 /** How long the SDK may take to reach the lobby or the meeting. */
 export const CONNECT_TIMEOUT_MS = 60_000;
 const NEEDS_HELP_AT = 0.8;
+/** While it captures, the page reports a sound level twice a second. This many checks in a row without any
+ *  event from it mean it hangs. Checks are counted, not time: after a stall of the bot itself its timers run
+ *  before the events that piled up. */
+const HUNG_CHECK_MS = 5_000;
+const HUNG_CHECKS = 6;
+/** Longer than the page's own wait for the call to be gone. */
+const HANGUP_TIMEOUT_MS = 6_000;
 export const TOKEN_UNAVAILABLE = 'acs_token_unavailable';
 export const JOIN_REFUSED = 'acs_join_refused';
 
@@ -55,12 +62,14 @@ export function createAcsMeetingClient(options: AcsMeetingClientOptions): AcsMee
   let onJoinState: ((state: string, end: CallEndCode) => void) | undefined;
   let emptySince: number | undefined;
   let lastHeardAt: number | undefined;
+  let quietChecks = 0;
+  let hungCheck: ReturnType<typeof setInterval> | undefined;
 
   const inCall = () => (callPage && !ended && !page.isClosed() ? callPage : undefined);
   const capture = createAcsCapture({
     // The recorder outlives the call: its last seconds are still in the page when the call has ended.
     page: () => (page.isClosed() ? undefined : callPage),
-    recordingKey: options.recordingKey, timesliceMs: options.recordingTimesliceMs, log, now,
+    recordingKey: options.recordingKey, timesliceMs: options.recordingTimesliceMs, log, now, sleep, onLost: loseCall,
   });
   const chat = createAcsChat({
     call: () => { const current = inCall(); return current && credential ? { page: current, credential } : undefined; },
@@ -84,13 +93,35 @@ export function createAcsMeetingClient(options: AcsMeetingClientOptions): AcsMee
     const kind = leaving ? 'left' : admitted ? removalKind(end, { emptySince, lastHeardAt, now: at }) : 'not_admitted';
     log('call_ended', { code: end.code ?? null, subcode: end.subCode ?? null, kind });
     if (kind === 'left' || kind === 'not_admitted') return;
+    tellRemoval(kind);
+  }
+
+  function tellRemoval(kind: RemovalKind): void {
+    clearInterval(hungCheck);
     removal = { kind };
     for (const listener of removalListeners) listener(kind);
   }
 
+  /** The bot is in the call but can no longer do its work there: the meeting is lost to it, whatever the
+   *  SDK still says. The call itself ends with the bot's own leave. */
+  function loseCall(reason: string): void {
+    if (ended || leaving || removal) return;
+    log('call_lost', { reason });
+    tellRemoval('connection_lost');
+  }
+
+  function watchForHang(): void {
+    hungCheck = setInterval(() => {
+      if (++quietChecks < HUNG_CHECKS) return;
+      loseCall('page_hung');
+    }, HUNG_CHECK_MS);
+    hungCheck.unref();
+  }
+
   function onEvent(event: PageEvent): void {
+    quietChecks = 0;
     if (event.type === 'state') { onState(event.state, event.at, { code: event.code, subCode: event.subCode }); return; }
-    if (event.type === 'fault') { log('call_fault', { stage: event.stage, reason: event.message }); return; }
+    if (event.type === 'fault') { log('call_fault', { stage: event.stage, reason: event.message }); capture.observe(event); return; }
     // The SDK empties the list as the call goes; that says nothing about who was in the meeting.
     if (event.type === 'roster' && (ended || state === 'Disconnecting')) return;
     if (event.type === 'roster') {
@@ -117,7 +148,13 @@ export function createAcsMeetingClient(options: AcsMeetingClientOptions): AcsMee
 
   async function hangUp(): Promise<void> {
     leaving = true;
-    await inCall()?.run('hangUp', {}).catch(() => { /* a page that is gone has no call to end */ });
+    clearInterval(hungCheck);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      inCall()?.run('hangUp', {}).catch(() => { /* a page that is gone has no call to end */ }),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, HANGUP_TIMEOUT_MS); }),
+    ]);
+    clearTimeout(timer);
   }
 
   /** Wait for the SDK's verdict on the join, or for the lobby budget to run out. */
@@ -147,9 +184,10 @@ export function createAcsMeetingClient(options: AcsMeetingClientOptions): AcsMee
       } else if (next === 'Connected') {
         settle({ outcome: 'admitted' });
       } else if (next === 'Disconnected') {
-        settle(lobby && isLobbyDenial(end)
-          ? { outcome: 'rejected', reason: `denied in the lobby: ${describeEnd(end)}` }
-          : { outcome: 'error', reason: `${JOIN_REFUSED}: ${describeEnd(end)}`, ...(!leaving && isClientFailure(end, lobby) ? { clientFailed: true as const } : {}) });
+        if (lobby && isLobbyDenial(end)) settle({ outcome: 'rejected', reason: `denied in the lobby: ${describeEnd(end)}` });
+        // Nobody let the bot in while there was a meeting: the same answer as a lobby that ran out.
+        else if (lobby && isMeetingEnd(end)) settle({ outcome: 'timeout', reason: `the meeting ended while the bot waited in the lobby: ${describeEnd(end)}` });
+        else settle({ outcome: 'error', reason: `${JOIN_REFUSED}: ${describeEnd(end)}`, ...(!leaving && isClientFailure(end, lobby) ? { clientFailed: true as const } : {}) });
       }
     };
     return { verdict, settle };
@@ -194,7 +232,13 @@ export function createAcsMeetingClient(options: AcsMeetingClientOptions): AcsMee
       },
     },
     chat: { post: chat.post, listen: chat.listen, stop: chat.stop },
-    capture: { start: capture.start, stop: capture.stop },
+    capture: {
+      async start(sinks) {
+        await capture.start(sinks);
+        if (!ended && !leaving && !removal) watchForHang();
+      },
+      stop: capture.stop,
+    },
     seatSeconds() {
       if (seatFrom === undefined) return undefined;
       return Math.max(0, Math.round(((seatTo ?? now()) - seatFrom) / 1000));

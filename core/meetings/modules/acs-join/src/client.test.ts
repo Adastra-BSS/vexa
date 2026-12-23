@@ -308,11 +308,14 @@ for (const subCode of [5854, 5300]) {
   check('capture: stopping survives a page that is gone', calls.at(-1) === 'unavailable', calls);
 }
 {
-  const t = await admitted();
+  const t = await admitted({ sleep: async () => { /* at once */ } });
+  const kinds: Array<string | undefined> = [];
+  t.client.join.onRemoval((kind) => kinds.push(kind));
   t.answers.startCapture = () => ({ ok: false, message: 'no audio' });
   const { calls, sinks } = fakeSinks();
   await t.client.capture.start(sinks);
-  check('capture: a failed start is logged, never thrown, and hears nothing', t.logs.at(-1)?.event === 'capture_failed' && !calls.includes('ready'), t.logs.at(-1));
+  check('capture: a failed start is logged, never thrown, and hears nothing', t.logs.filter((l) => l.event === 'capture_failed').length === 3 && !calls.includes('ready'), t.logs);
+  check('capture: one that never starts loses the meeting', kinds.join() === 'connection_lost' && t.logs.at(-1)?.reason === 'capture_failed', [kinds, t.logs.at(-1)]);
   await t.client.capture.stop();
 }
 finish('acs client');

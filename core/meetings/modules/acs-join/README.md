@@ -23,6 +23,12 @@ Two halves, one protocol ([`src/protocol.ts`](src/protocol.ts)):
 | `check.ts` | one join with nothing recorded, and a verdict: `pass`, `client_type_blocked`, `refused`, `timeout` |
 | `browser.ts`, `call-page.ts` | the headless browser, and the page served to it from memory |
 
+A bot that can no longer do its work in the call ends it as `connection_lost`, with `call_lost {reason}` in
+the log: `page_hung` (no event from the page for 30 s), `capture_failed` (three starts failed) or
+`recorder_stopped`. Sound the SDK does not have yet is asked for every 2 s (`call_fault {stage: audio}`, once
+per stream). `capture_deaf` says that people were marked as speaking for 30 s in all without a sound; the bot
+stays, and `capture_hears_again` follows when sound returns.
+
 What it does not do: recording video, in-call transcription, speaking.
 
 ## Pins
