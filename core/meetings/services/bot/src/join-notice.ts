@@ -9,6 +9,7 @@
  * from outside. post() never rejects - a chat that cannot be posted to must never cost the
  * recording, so the bot stays and keeps recording either way.
  */
+import { CHAT_ERROR_DETAIL_CHARS } from '@vexa/join';
 import { botEvent } from './telemetry.js';
 
 export const JOIN_NOTICE_ENV = 'BOT_JOIN_NOTICE';
@@ -61,7 +62,7 @@ export function createJoinNotice(opts: JoinNoticeOptions): JoinNotice | undefine
       try {
         result = await Promise.race([send(text), timedOut]);
       } catch (e) {
-        result = { ok: false, reason: 'error', detail: String((e as Error)?.message ?? e).slice(0, 200) };
+        result = { ok: false, reason: 'error', detail: String((e as Error)?.message ?? e).slice(0, CHAT_ERROR_DETAIL_CHARS) };
       } finally {
         clearTimeout(timer);
       }

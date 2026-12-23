@@ -32,9 +32,9 @@ Rules:
 ## Chat notices
 
 Posted once, before the leave, through the same serialized chat sender the join notice uses. The
-notice is bounded to 10 seconds and never delays or fails the leave. Teams is the only platform with
-a chat sender today. On other platforms the attempt is logged as `leave_notice_failed` with
-`unsupported_platform`.
+notice is bounded to 10 seconds and never delays or fails the leave. Teams and Google Meet have a chat sender. On other platforms the
+attempt is logged as `leave_notice_failed` with `unsupported_platform`. Meet has no roster reading,
+so of the three notices only quiet and max-active can be posted there.
 
 | Kind | Text |
 |---|---|
@@ -79,7 +79,7 @@ Consumers match on `left_alone` for the whole family of rules. The field `alone_
   Meet, Zoom and Jitsi keep their own removal monitors and have no dead-call watch.
 - A dead call is ended as `evicted`, not `left_alone`, so Attend must read `removal_kind` to tell it from
   an ordinary eviction. A consumer that matches only on `evicted` still sees a removal.
-- No chat notice on Google Meet, Zoom or Jitsi, and no roster-based room rules there.
+- No chat notice on Zoom or Jitsi, and no roster-based room rules on Google Meet, Zoom or Jitsi.
 - `invocation.automaticLeave.noOneJoinedTimeout` is carried but unused. P6 reads only
   `BOT_NOBODY_JOINED_WINDOW_MS`.
 - P6 starts at the first roster reading that shows the room empty. That is close to admission but not

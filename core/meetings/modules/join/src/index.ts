@@ -11,7 +11,7 @@ import { joinGoogleMeeting } from "./googlemeet/join";
 import { waitForGoogleMeetingAdmission, checkForGoogleAdmissionSilent } from "./googlemeet/admission";
 import { prepareForRecording, leaveGoogleMeet } from "./googlemeet/leave";
 import { startGoogleRemovalMonitor } from "./googlemeet/removal";
-import { GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, sendGoogleMeetChatMessage, type GoogleMeetChatFailure, type GoogleMeetChatSendResult } from "./googlemeet/chat";
+import { CHAT_ERROR_DETAIL_CHARS, GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, loadGoogleMeetChat, sendGoogleMeetChatMessage, type GoogleMeetChatFailure, type GoogleMeetChatLoadResult, type GoogleMeetDialogReport, type GoogleMeetChatSendResult } from "./googlemeet/chat";
 import { joinMicrosoftTeams } from "./msteams/join";
 import { joinTeamsWithRetry } from "./msteams/join-retry";
 import { waitForTeamsMeetingAdmission, checkForTeamsAdmissionSilent } from "./msteams/admission";
@@ -42,8 +42,10 @@ export { TEAMS_CHAT_BUTTON_TIMEOUT_MS, openTeamsChatPane, sendTeamsChatMessage }
 export { nudgeTeamsPointer, refreshTeamsChatPane };
 export type { TeamsChatFailure, TeamsChatOpenResult, TeamsChatSendResult };
 // Post into the Google Meet in-call chat once seated (the bot's join notice on Meet).
-export { GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, sendGoogleMeetChatMessage };
-export type { GoogleMeetChatFailure, GoogleMeetChatSendResult };
+export { CHAT_ERROR_DETAIL_CHARS, GOOGLE_MEET_CHAT_BUTTON_TIMEOUT_MS, sendGoogleMeetChatMessage };
+// ...and open the panel once so the page holds the messages the bot's chat commands are read from.
+export { loadGoogleMeetChat };
+export type { GoogleMeetChatFailure, GoogleMeetChatLoadResult, GoogleMeetChatSendResult, GoogleMeetDialogReport };
 // How a Teams stay ended: a participant removed the bot, or the call went away under it.
 export type { TeamsRemovalKind };
 
@@ -66,6 +68,11 @@ export interface JoinOptions {
   /** join as a signed-in user — caller hands in a persistent, logged-in context
    *  (e.g. from @vexa/remote-browser); the brick skips guest name-entry. */
   authenticated?: boolean;
+  /** google_meet, with `authenticated`: when Google no longer accepts the signed-in session, join
+   *  as a guest instead of failing the join. For a session the embedder cannot renew on the spot. */
+  guestFallback?: boolean;
+  /** Told once when `guestFallback` was taken, with what Google showed. */
+  onSessionEnded?: (reason: string) => void;
   waitingRoomTimeoutMs?: number;
   /** turn on the live debug view (VNC pixels on Linux, CDP control anywhere) */
   debug?: boolean;
@@ -107,6 +114,8 @@ export async function joinMeeting(page: Page, opts: JoinOptions): Promise<JoinRe
     botName: opts.botName ?? defaultBotName(),
     passcode: opts.passcode,
     authenticated: opts.authenticated,
+    guestFallback: opts.guestFallback,
+    onSessionEnded: opts.onSessionEnded,
     uiInteractionMode: opts.uiInteractionMode,
     automaticLeave: { waitingRoomTimeout: opts.waitingRoomTimeoutMs ?? 180_000 },
   };

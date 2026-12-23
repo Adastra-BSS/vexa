@@ -26,6 +26,7 @@
  */
 import {
   launchPersistentBrowser,
+  launchSessionBrowser,
   syncBrowserDataFromS3,
   syncBrowserDataToS3,
   cleanStaleLocks,
@@ -37,7 +38,7 @@ import {
 } from '@vexa/remote-browser';
 import { getJoinBrowserArgs } from '@vexa/join';
 import type { RecordingMasterFormat } from '@vexa/recording';
-import { isMixedLanePlatform, type Invocation } from './config.js';
+import { isMixedLanePlatform, mirrorsRemoteAudio, probesMediaPath, type Invocation } from './config.js';
 import type { BotPipeline } from './pipeline.js';
 import type { BotRecordingSink } from './recording.js';
 import type { TelemetrySink } from './ports.js';
@@ -47,7 +48,10 @@ import type { SpeakerTimeline } from './speaker-timeline.js';
 import { createTtsPlayback } from './tts-playback.js';
 import { wantsVideoCapture } from './video-recording.js';
 import { loadLogoCameraInitScript } from './logo-camera.js';
+import { loadGoogleSession } from './google-session.js';
 import { videoSendStatsInitScript } from './video-send-stats.js';
+import { audioRecvStatsInitScript } from './audio-recv-stats.js';
+import { meetAudioTapInitScript, RENDERED_STREAMS_KEY } from './meet-audio-tap.js';
 
 /** Float32 PCM → base64 of its little-endian bytes — the EXACT codec wire payload, so a stored
  *  captured-signal.v1 frame round-trips through @vexa/capture-codec (encode→decode→same PCM). */
@@ -616,8 +620,18 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
   // getAuthenticatedBrowserArgs() is the minimal clean set remote-browser uses for signed-in
   // joins; getJoinBrowserArgs() adds the fake-device / autoplay flags the join lane needs. The
   // join args win on conflict (later wins in Chromium arg parsing).
-  const args = [...getAuthenticatedBrowserArgs(), ...getJoinBrowserArgs()];
-  const { context, page } = await launchPersistentBrowser({ dataDir, args });
+  const args = [...getAuthenticatedBrowserArgs(), ...getJoinBrowserArgs(inv.platform)];
+
+  // A saved Google session (BOT_GOOGLE_SESSION) has to be in the browser before the meeting page
+  // opens: Meet decides between the guest lobby and the signed-in one on its first load. It also
+  // must not sit in a browser started on a profile folder, where Google cancels it within minutes
+  // (see launchSessionBrowser), so that bot gets a browser with no profile behind it.
+  const googleSession = loadGoogleSession(inv.platform);
+  const sessionBrowser = googleSession ? await launchSessionBrowser({ args, cookies: googleSession.cookies }) : null;
+  const { context, page } = sessionBrowser ?? (await launchPersistentBrowser({ dataDir, args }));
+  if (googleSession) {
+    console.log(`[bot] google-session: ${googleSession.cookies.length} cookie(s) loaded without a profile folder, joining signed in`);
+  }
 
   // Voice-agent gate the page reads to decide whether to keep the mic hot (production parity).
   await context.addInitScript(`window.__vexa_voice_agent_enabled = ${!!inv.voiceAgentEnabled};`);
@@ -670,7 +684,11 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
   // in WASM, and logs nothing when that works. The frame line says whether this page has
   // SharedArrayBuffer at all, which that decoder needs. Installed before the remote-audio hook so
   // the hook wraps this proxy, not the other way round. Capped so a long call cannot flood stdout.
-  if (inv.platform === 'teams') await context.addInitScript(`(() => {
+  // Teams has a render tap that names every worklet node it sees; a platform without one gets
+  // the names of what could be decoding and playing the audio instead (worklet nodes, WebCodecs
+  // decoders, generated tracks) from this probe.
+  const namesAudioSinks = inv.platform !== 'teams';
+  if (probesMediaPath(inv.platform)) await context.addInitScript(`(() => {
     if (window.__vexaMediaPathProbe) return;
     window.__vexaMediaPathProbe = true;
     var left = 60;
@@ -713,6 +731,19 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
         r.then(function () { say('audioworklet ok ' + u); }, function (e) { say('audioworklet failed ' + u + ' ' + e); });
         return r;
       };
+    }
+    if (${namesAudioSinks}) {
+      var named = function (n, describe) {
+        if (typeof window[n] !== 'function') return;
+        window[n] = new Proxy(window[n], { construct: function (t, a, nt) {
+          var made = Reflect.construct(t, a, nt);
+          try { say(describe(a, made)); } catch (e) {}
+          return made;
+        } });
+      };
+      named('AudioWorkletNode', function (a, node) { return 'worklet-node ' + String(a && a[1]) + ' inputs=' + node.numberOfInputs + ' outputs=' + node.numberOfOutputs; });
+      named('AudioDecoder', function () { return 'audio-decoder built'; });
+      named('MediaStreamTrackGenerator', function (a) { return 'track-generator kind=' + String(a && a[0] && a[0].kind); });
     }
   })();`).catch(() => { /* never fatal at launch */ });
 
@@ -807,16 +838,27 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
     })();`).catch(() => { /* never fatal at launch */ });
   }
 
+  // Meet can play a call through an AudioWorklet of its own, with silent tracks and no media
+  // element (see meet-audio-tap.ts). Its outputs are tapped into the registry the recording mix
+  // reads, and the per-channel capture is pointed at the same registry below.
+  if (inv.platform === 'google_meet') {
+    await context.addInitScript(meetAudioTapInitScript()).catch(() => { /* never fatal at launch */ });
+  }
+
   // Zoom/Teams expose NO per-participant <audio> in the DOM — install the WebRTC hook so each
   // remote audio track is mirrored into a hidden <audio> element (→ __vexaCapturedRemoteAudioStreams)
   // the mixed lane combines. Jitsi rides the same hook: its remote audio also arrives as WebRTC
   // tracks, and hooking RTCPeerConnection is version-proof where its DOM <audio> ids are not.
   // MUST run before the page builds its RTCPeerConnections; addInitScript
   // runs at document-start, after the bundle above has defined window.VexaBrowserUtils. (L4 — Zoom/Teams.)
-  if (isMixedLanePlatform(inv.platform)) {
+  // Meet takes it too (mirrorsRemoteAudio): its own <audio> elements are not always there.
+  if (mirrorsRemoteAudio(inv.platform)) {
     await context.addInitScript(
       `try { window.VexaBrowserUtils && window.VexaBrowserUtils.installRemoteAudioHook && window.VexaBrowserUtils.installRemoteAudioHook({}); } catch (e) {}`,
     ).catch(() => { /* non-fatal */ });
+    // What arrives on those connections, in numbers: tracks that carry zeros look the same
+    // whether the platform sends nothing, sends silence, or the browser is not decoding.
+    await context.addInitScript(audioRecvStatsInitScript()).catch(() => { /* non-fatal */ });
   }
 
   // Observability (L4): route the page-side capture's log(m) → container stdout. gmeet-capture
@@ -834,6 +876,8 @@ export async function launchBrowser(inv: Invocation): Promise<BrowserSession> {
     page,
     async close() {
       await context.close().catch(() => { /* best-effort */ });
+      // A session browser is not owned by its context, so it has to be closed by itself.
+      if (sessionBrowser) await sessionBrowser.close().catch(() => { /* best-effort */ });
       // Write-back on clean teardown (#725): Google rotates session cookies during use, so the
       // durable copy is refreshed from the LIVE profile dir after the context flushes — the next
       // spawn restores the freshest state instead of a decaying snapshot. Clean teardown only:
@@ -872,9 +916,11 @@ export async function startCaptureBridge(
   activity?: RemoteAudioActivityTap,
   /** Who-spoke-when, kept for the post-call transcription that names diarized voices from it. */
   timeline?: SpeakerTimeline,
-  /** listenTeamsChat: read the Teams meeting chat for the bot's chat commands - new messages only,
-   *  delivered through `onChat`. Off, nobody's chat is read. */
-  options: { listenTeamsChat?: boolean; presence?: ParticipantPresence } = {},
+  /** listenChat: read the Teams meeting chat for the bot's chat commands - new messages only,
+   *  delivered through `onChat`. Off, nobody's chat is read. The Meet reader delivers through
+   *  `onChat` too but is started later, once the chat panel has been opened (meet-chat-reader.ts);
+   *  it is torn down here with the rest. */
+  options: { listenChat?: boolean; presence?: ParticipantPresence } = {},
 ): Promise<() => Promise<void>> {
   const mixed = isMixedLanePlatform(inv.platform);
   const jitsi = inv.platform === 'jitsi';
@@ -969,7 +1015,7 @@ export async function startCaptureBridge(
   // ── Start the page-side capture (VexaBrowserUtils preferred; production inline fallback). ──
   // The body of this callback runs IN THE BROWSER (Playwright serializes it); DOM globals are
   // reached via globalThis (this file type-checks against the Node lib — no DOM types here).
-  await page.evaluate(async ({ isMixed, isJitsi, isTeams, isZoom, botName, mainAudioGraceMs, mainAudioSilenceMs, mainAudioEnergyRms, listenTeamsChat }) => {
+  await page.evaluate(async ({ isMixed, isJitsi, isTeams, isZoom, botName, mainAudioGraceMs, mainAudioSilenceMs, mainAudioEnergyRms, listenChat, renderedStreamsKey }) => {
     const w = (globalThis as any) as Record<string, any>;
     if (isMixed) {
       // Zoom/Teams: installRemoteAudioHook (installed pre-nav) mirrors each remote WebRTC audio
@@ -1234,7 +1280,7 @@ export async function startCaptureBridge(
         // The chat commands' reader. History is skipped: only what is written after the bot started
         // can be a command to it. The pane must be open for messages to be in the DOM; the
         // composition root keeps it open.
-        if (listenTeamsChat && w.VexaBrowserUtils?.createTeamsChat && !w.__vexaTeamsChat) {
+        if (listenChat && w.VexaBrowserUtils?.createTeamsChat && !w.__vexaTeamsChat) {
           w.__vexaTeamsChat = w.VexaBrowserUtils.createTeamsChat({
             skipExisting: true,
             onMessage: (m: { sender: string; text: string; sentAt?: string }) => w.__vexaChatMessage?.(m.sender, m.text, m.sentAt),
@@ -1288,6 +1334,7 @@ export async function startCaptureBridge(
         ?? w.VexaBrowserUtils.createGmeetSpeakers?.({ log: (m: string) => w.logBot?.('[PerSpeaker] ' + m) });
       w.__vexaGmeetCapture = w.VexaBrowserUtils.createGmeetCapture({
         log: (m: string) => w.logBot?.('[PerSpeaker] ' + m),
+        renderedStreams: () => (Array.isArray(w[renderedStreamsKey]) ? w[renderedStreamsKey] : []),
         onAudio: (index: number, pcm: Float32Array) => {
           w.__vexaGmeetSpeakers?.reportTrackAudio?.(index);
           // Bind the glow name at capture time (the v1 producer's inversion): exactly-one-lit ⇒ name.
@@ -1301,7 +1348,8 @@ export async function startCaptureBridge(
       await w.__vexaRemoteAudioReady?.();
     }
   }, { isMixed: mixed, isJitsi: jitsi, isTeams: inv.platform === 'teams', isZoom: inv.platform === 'zoom', botName: inv.botName,
-      listenTeamsChat: Boolean(options.listenTeamsChat),
+      renderedStreamsKey: RENDERED_STREAMS_KEY,
+      listenChat: Boolean(options.listenChat),
       // How long the Teams lane waits for the server mix before capturing every track instead.
       mainAudioGraceMs: Number(process.env.VEXA_TEAMS_MAIN_AUDIO_GRACE_MS || 15000),
       // How long a PICKED mix may stay wholly silent before the lane abandons it for every track.
@@ -1340,6 +1388,8 @@ export async function startCaptureBridge(
       try { w.__vexaJitsiSpeakers?.destroy?.(); w.__vexaJitsiSpeakers = null; } catch { /* best-effort */ }
       try { w.__vexaJitsiChat?.destroy?.(); w.__vexaJitsiChat = null; } catch { /* best-effort */ }
       try { w.__vexaTeamsChat?.destroy?.(); w.__vexaTeamsChat = null; } catch { /* best-effort */ }
+      try { if (w.__vexaGmeetChatHealthTimer) { (globalThis as any).clearInterval(w.__vexaGmeetChatHealthTimer); w.__vexaGmeetChatHealthTimer = null; } } catch { /* */ }
+      try { w.__vexaGmeetChat?.destroy?.(); w.__vexaGmeetChat = null; } catch { /* best-effort */ }
       try { w.__vexaZoomSpeakers?.destroy?.(); w.__vexaZoomSpeakers = null; } catch { /* best-effort */ }
       try { if (w.__vexaMixRescan) { (globalThis as any).clearInterval(w.__vexaMixRescan); w.__vexaMixRescan = null; } } catch { /* */ }
       try { if (w.__vexaMixedCapture && typeof w.__vexaMixedCapture.stop === 'function') w.__vexaMixedCapture.stop(); } catch { /* best-effort */ }

@@ -262,6 +262,15 @@
    ]
   },
   {
+   "key": "BOT_GOOGLE_SESSION",
+   "class": "defaulted",
+   "default": "(unset - Meet bots join as anonymous guests)",
+   "description": "a saved Google session, a Playwright storage state as base64: a Google Meet bot that gets it joins signed in to that account; a value that holds no signed-in session fails the bot's launch; a credential, read from the deployment's secret; forwarded to spawned bots when set",
+   "targets": [
+    "helm"
+   ]
+  },
+  {
    "key": "BOT_SPEAKER_MIN_AUDIO_SEC",
    "class": "defaulted",
    "default": "(unset — bot default)",

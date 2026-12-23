@@ -70,7 +70,7 @@ if (!isMeetUrl && !isTeamsUrl && !isZoomUrl) {
       // Canonical join launch args (single source of truth) so this harness
       // reproduces the vexa-bot image's browser byte-for-byte — no drift.
       args: [
-        ...getJoinBrowserArgs(),
+        ...getJoinBrowserArgs(isTeamsUrl ? "teams" : isMeetUrl ? "google_meet" : "zoom"),
         "--remote-debugging-port=9222", // CDP for the agent to attach
       ],
     });

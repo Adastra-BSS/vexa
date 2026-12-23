@@ -11,6 +11,7 @@
  * the whole grammar and every rule is unit-tested offline. Nothing anyone writes is logged - the
  * events carry the command name only.
  */
+import { CHAT_ERROR_DETAIL_CHARS } from '@vexa/join';
 import { botEvent } from './telemetry.js';
 import type { NoticeSendResult } from './join-notice.js';
 
@@ -95,13 +96,18 @@ export function createChatCommands(opts: ChatCommandsOptions): ChatCommands | un
     const timedOut = new Promise<NoticeSendResult>((resolve) => {
       timer = setTimeout(() => resolve({ ok: false, reason: 'timeout' }), replyTimeoutMs);
     });
-    let result: NoticeSendResult;
-    try {
-      result = await Promise.race([send(text), timedOut]);
-    } catch (e) {
-      result = { ok: false, reason: 'error', detail: String((e as Error)?.message ?? e).slice(0, 200) };
-    } finally {
-      clearTimeout(timer);
+    const thrown = (e: unknown): NoticeSendResult =>
+      ({ ok: false, reason: 'error', detail: String((e as Error)?.message ?? e).slice(0, CHAT_ERROR_DETAIL_CHARS) });
+    const sending = Promise.resolve().then(() => send(text)).catch(thrown);
+    const result = await Promise.race([sending, timedOut]);
+    clearTimeout(timer);
+    // The browser waits longer on a blocked click than a reply may take, so its account of what
+    // was in the way arrives after the timeout was reported. It is the only evidence there is.
+    if (!result.ok && result.reason === 'timeout') {
+      void sending.then((late) => emit('chat_reply_late', {
+        meeting_id: meetingId, command, ok: late.ok, duration_ms: now() - startedAt,
+        ...(late.ok ? {} : { reason: late.reason, ...(late.detail ? { detail: late.detail } : {}) }),
+      }));
     }
     if (result.ok) {
       emit('chat_reply_posted', {

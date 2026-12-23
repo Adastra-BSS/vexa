@@ -106,6 +106,33 @@ async function main() {
     check('a hung reply never stops the discard', actions.includes('discard'), JSON.stringify(actions));
     check('...and is reported', events.some((e) => e.event === 'chat_reply_failed' && e.fields.reason === 'timeout'), JSON.stringify(events));
   }
+  // Vexa meeting 61 (2026-12-23): the reply gave up after 20 s, the browser's click after 30 s, so
+  // what the browser said about the blocked click never reached the log.
+  {
+    let finish: (r: { ok: false; reason: string; detail: string }) => void = () => {};
+    const { commands, events } = harness({ send: () => new Promise((resolve) => { finish = resolve; }), replyTimeoutMs: 10 });
+    await commands.handle({ sender: 'Priya Nair', text: 'attend help' });
+    check('a reply still hanging at the timeout is reported as a timeout', events.some((e) => e.event === 'chat_reply_failed' && e.fields.reason === 'timeout'), JSON.stringify(events));
+    finish({ ok: false, reason: 'error', detail: 'locator.click: <div> intercepts pointer events' });
+    await new Promise((r) => setTimeout(r, 0));
+    const late = events.find((e) => e.event === 'chat_reply_late');
+    check('...and what the send said afterwards is logged too',
+      late?.fields.command === 'help' && late?.fields.ok === false && late?.fields.reason === 'error' && /intercepts/.test(String(late?.fields.detail)), JSON.stringify(events));
+  }
+  {
+    let finish: (r: { ok: true }) => void = () => {};
+    const { commands, events } = harness({ send: () => new Promise((resolve) => { finish = resolve; }), replyTimeoutMs: 10 });
+    await commands.handle({ sender: 'Priya Nair', text: 'attend help' });
+    finish({ ok: true });
+    await new Promise((r) => setTimeout(r, 0));
+    check('a reply that went out after the timeout is logged as late and sent', events.some((e) => e.event === 'chat_reply_late' && e.fields.ok === true), JSON.stringify(events));
+  }
+  {
+    const { commands, events } = harness({ send: async () => { throw new Error('e'.repeat(5000)); } });
+    await commands.handle({ sender: 'Priya Nair', text: 'attend help' });
+    const failed = events.find((e) => e.event === 'chat_reply_failed');
+    check('a thrown error keeps 1500 characters of its message', String(failed?.fields.detail).length === 1500, String(String(failed?.fields.detail).length));
+  }
   {
     const { commands, events } = harness({ send: async () => ({ ok: false, reason: 'not_rendered', detail: 'text left in the compose box' }) });
     await commands.handle({ sender: 'Priya Nair', text: 'attend help' });

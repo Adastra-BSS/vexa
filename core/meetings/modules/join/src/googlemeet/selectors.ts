@@ -360,6 +360,13 @@ export const googleNameInputSelectors: string[] = [
   'input[placeholder*="Name"]'
 ];
 
+// Some guest lobbies open on "Continue as guest | Or sign in to join" and show the name field only
+// after the button is clicked. The text is English by construction: the UI locale is pinned (#856).
+export const googleContinueAsGuestSelectors: string[] = [
+  'button:has-text("Continue as guest")',
+  '[role="button"]:has-text("Continue as guest")'
+];
+
 // Authenticated-lobby primary CTA — "Join now" / "Switch here" / "Ask to join".
 // Same ordering rule as googleJoinButtonSelectors above: ordered resolution makes
 // list position authoritative, so the EXACT text selectors come FIRST and the
@@ -479,6 +486,16 @@ export const googlePeopleButtonSelectors: string[] = [
 export const googleChatButtonSelectors: string[] = [
   'button[aria-label="Chat with everyone"]',
   'button[aria-label*="Chat with everyone"]',
+];
+
+// A modal dialog open over the call. Its backdrop takes every click meant for the toolbar. The
+// class is the open state of Meet's dialog as the bot's browser reported it with a guest from
+// outside the organisation in the call (Attend dev-rukhun, 2026-12-23); the roles are the standard
+// ones such a dialog carries.
+export const googleBlockingDialogSelectors: string[] = [
+  '.VfPpkd-Sx9Kwc-OWXEXe-FNFY6c',
+  '[role="dialog"][aria-modal="true"]',
+  '[role="alertdialog"]',
 ];
 
 // The panel's compose box. The Send button carries the same label, so these name the textarea.

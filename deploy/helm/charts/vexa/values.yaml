@@ -280,7 +280,7 @@ runtime:
   # Message every bot posts once into the meeting chat right after admission (Teams), e.g. a
   # recording notice. Multi-line text is kept as is; empty posts nothing.
   joinNotice: ""
-  # Chat commands (Teams): anyone in the meeting can write "attend help", "attend leave" or "attend
+  # Chat commands (Teams, Google Meet): anyone in the meeting can write "attend help", "attend leave" or "attend
   # discard". chatHelp is the reply to help; empty turns the commands off. The two acks are posted
   # before the bot leaves or discards; empty leaves or discards without a reply.
   chatHelp: ""
@@ -292,7 +292,8 @@ runtime:
   chatDiscardAck: ""
   # How a bot listening for chat commands keeps receiving the chat past half an hour: "on" (or
   # empty) nudges the pointer every minute and reopens the chat pane every five minutes; "nudge"
-  # or "refresh" runs one of them; "off" none.
+  # or "refresh" runs one of them; "off" none. Google Meet has no pane to reopen, so only the
+  # nudge runs there.
   chatKeepalive: ""
   # "true": a Teams or Google Meet bot shows a still logo as its camera instead of joining with the
   # camera off. Empty or anything else keeps it off.
