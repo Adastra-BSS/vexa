@@ -18,6 +18,8 @@ const DEFAULT_TIMESLICE_MS = 15_000;
 /** The credential is asked for within the lead the bot has before the meeting starts. */
 const CREDENTIAL_BUDGET_MS = 30_000;
 const CREDENTIAL_ATTEMPT_MS = 10_000;
+/** A call page that hangs never answers its hang-up; closing its browser ends the call as well. */
+const CLOSE_BUDGET_MS = 10_000;
 
 export interface AcsParts {
   launch: typeof launchCallBrowser;
@@ -105,7 +107,7 @@ export async function createAcsClient(inv: Invocation, env: NodeJS.ProcessEnv, o
       },
     },
     async close() {
-      await client.close();
+      await Promise.race([client.close().catch(() => { /* the browser goes next */ }), parts.sleep(CLOSE_BUDGET_MS)]);
       await browser.close().catch(() => { /* best-effort */ });
     },
   };

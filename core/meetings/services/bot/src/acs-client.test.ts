@@ -125,6 +125,18 @@ async function main(): Promise<void> {
     check('meeting: chat texts become html', options?.renderHtml('a\nb').includes('<') === true, options?.renderHtml('a\nb'));
   }
 
+  {
+    // A page that hangs: the hang-up is never answered, and the browser is closed all the same.
+    let browserClosed = false;
+    const client = await createAcsClient(inv(), {}, {
+      launch: async () => ({ page: {} as never, close: async () => { browserClosed = true; } }),
+      create: () => ({ join: {}, close: () => new Promise<void>(() => { /* never */ }) }) as never,
+      sleep: async () => { /* the budget is over at once */ },
+    });
+    await client.close();
+    check('close: a hung page does not keep the browser open', browserClosed);
+  }
+
   // The check prints exactly one line, which is what the deploy reads.
   {
     const lines: string[] = [];
