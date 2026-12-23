@@ -60,6 +60,15 @@ export function joinsSignedInToGoogle(platform: Platform, env: NodeJS.ProcessEnv
   return configured(platform, env) !== '';
 }
 
+/**
+ * Whether a bot whose Google sign-in is refused joins as a guest instead of failing. Only for the
+ * saved session: it ends on Google's side with nobody at hand to renew it, and the meeting is
+ * still worth recording. A restored browser profile (`authenticated`) keeps failing closed.
+ */
+export function fallsBackToGuest(platform: Platform, authenticated: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
+  return !authenticated && joinsSignedInToGoogle(platform, env);
+}
+
 /** The session to load into the browser before the meeting page opens, or null when none is configured. */
 export function loadGoogleSession(platform: Platform, env: NodeJS.ProcessEnv = process.env): GoogleSession | null {
   const value = configured(platform, env);

@@ -8,7 +8,7 @@
  */
 
 import {
-  AuthSessionError, MEET_REDIRECT_RETRIES, MeetTurnedAwayError, isGoogleSignInPage, isOffTheMeeting, waitForAnySelector,
+  AuthSessionError, MEET_REDIRECT_RETRIES, joinSignedInOrAsGuest, MeetTurnedAwayError, isGoogleSignInPage, isOffTheMeeting, waitForAnySelector,
   waitForLobbyCta, withMeetLinkRetry,
 } from './join';
 import { googleAuthJoinCtaSelectors } from './selectors';
@@ -215,6 +215,77 @@ async function main() {
       return 'joined';
     }, { offTheMeeting: async () => true, reopen: async () => {}, log: () => {} });
     check('a wait ended early is retried like one that ran out', [result, tries], ['joined', 2]);
+  }
+
+  // A saved Google session ends on Google's side, with no date in the file. Failing the join on it
+  // cost every Meet meeting until somebody renewed the session; a guest join still records them.
+  console.log('\n=== a session Google no longer accepts ===');
+  {
+    const steps: string[] = [];
+    const reasons: string[] = [];
+    await joinSignedInOrAsGuest({
+      signedIn: async () => { steps.push('signed-in'); throw new AuthSessionError('Google sent the signed-in bot to its sign-in page'); },
+      asGuest: async () => { steps.push('guest'); },
+      forgetSession: async () => { steps.push('forget'); },
+      guestFallback: true,
+      onSessionEnded: (reason) => reasons.push(reason),
+    });
+    check('the bot drops the session and joins as a guest', steps, ['signed-in', 'forget', 'guest']);
+    check('...and says the session ended, with why', reasons, ['Google sent the signed-in bot to its sign-in page']);
+  }
+  {
+    const steps: string[] = [];
+    let caught: any;
+    try {
+      await joinSignedInOrAsGuest({
+        signedIn: async () => { throw new AuthSessionError('signed out'); },
+        asGuest: async () => { steps.push('guest'); },
+        forgetSession: async () => { steps.push('forget'); },
+        guestFallback: false,
+        onSessionEnded: () => { steps.push('told'); },
+      });
+    } catch (e) { caught = e; }
+    check('without the fallback a signed-out bot still fails the join, as a restored profile does',
+      [caught instanceof AuthSessionError, steps], [true, []]);
+  }
+  {
+    const steps: string[] = [];
+    let caught: any;
+    try {
+      await joinSignedInOrAsGuest({
+        signedIn: async () => { throw new MeetTurnedAwayError('the signed-in lobby', 'https://workspace.google.com/products/meet/'); },
+        asGuest: async () => { steps.push('guest'); },
+        forgetSession: async () => { steps.push('forget'); },
+        guestFallback: true,
+        onSessionEnded: () => { steps.push('told'); },
+      });
+    } catch (e) { caught = e; }
+    check('any other failure of the signed-in join stands: the session is not blamed for it',
+      [caught instanceof MeetTurnedAwayError, steps], [true, []]);
+  }
+  {
+    const steps: string[] = [];
+    await joinSignedInOrAsGuest({
+      signedIn: async () => { steps.push('signed-in'); },
+      asGuest: async () => { steps.push('guest'); },
+      forgetSession: async () => { steps.push('forget'); },
+      guestFallback: true,
+      onSessionEnded: () => { steps.push('told'); },
+    });
+    check('a session that works is used and nothing else happens', steps, ['signed-in']);
+  }
+  {
+    let caught: any;
+    try {
+      await joinSignedInOrAsGuest({
+        signedIn: async () => { throw new AuthSessionError('signed out'); },
+        asGuest: async () => { throw new MeetTurnedAwayError('the guest lobby', 'https://workspace.google.com/products/meet/'); },
+        forgetSession: async () => {},
+        guestFallback: true,
+        onSessionEnded: () => {},
+      });
+    } catch (e) { caught = e; }
+    check('a guest join that fails too fails as itself, to be retried like any guest join', caught instanceof MeetTurnedAwayError, true);
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

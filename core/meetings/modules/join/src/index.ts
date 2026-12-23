@@ -68,6 +68,11 @@ export interface JoinOptions {
   /** join as a signed-in user — caller hands in a persistent, logged-in context
    *  (e.g. from @vexa/remote-browser); the brick skips guest name-entry. */
   authenticated?: boolean;
+  /** google_meet, with `authenticated`: when Google no longer accepts the signed-in session, join
+   *  as a guest instead of failing the join. For a session the embedder cannot renew on the spot. */
+  guestFallback?: boolean;
+  /** Told once when `guestFallback` was taken, with what Google showed. */
+  onSessionEnded?: (reason: string) => void;
   waitingRoomTimeoutMs?: number;
   /** turn on the live debug view (VNC pixels on Linux, CDP control anywhere) */
   debug?: boolean;
@@ -109,6 +114,8 @@ export async function joinMeeting(page: Page, opts: JoinOptions): Promise<JoinRe
     botName: opts.botName ?? defaultBotName(),
     passcode: opts.passcode,
     authenticated: opts.authenticated,
+    guestFallback: opts.guestFallback,
+    onSessionEnded: opts.onSessionEnded,
     uiInteractionMode: opts.uiInteractionMode,
     automaticLeave: { waitingRoomTimeout: opts.waitingRoomTimeoutMs ?? 180_000 },
   };
