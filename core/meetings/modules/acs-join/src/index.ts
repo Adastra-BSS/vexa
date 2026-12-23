@@ -2,4 +2,4 @@
 export { createAcsMeetingClient, type AcsMeetingClientOptions } from './client.js';
 export { checkAcsJoin, type AcsCheckResult, type AcsCheckVerdict } from './check.js';
 export { launchCallBrowser, type CallBrowser } from './browser.js';
-export type { AcsCredential, AcsMeetingClient } from './ports.js';
+export { MeetingClosedError, type AcsCredential, type AcsMeetingClient } from './ports.js';

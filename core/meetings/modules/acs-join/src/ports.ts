@@ -12,7 +12,15 @@ export interface AcsCredential {
 
 export type JoinStatus = 'awaiting_admission' | 'needs_help' | 'active';
 export type JoinOutcome = 'admitted' | 'rejected' | 'timeout' | 'error';
-export interface JoinResult { outcome: JoinOutcome; reason?: string }
+export interface JoinResult {
+  outcome: JoinOutcome;
+  reason?: string;
+  /** The join failed on this client, not on a decision about the bot: nobody in the meeting refused it and
+   *  the meeting is not known to be over, so another client may still try. */
+  clientFailed?: true;
+}
+/** Thrown by `fetchCredential` when no client of this bot has a meeting to join any more. */
+export class MeetingClosedError extends Error {}
 export type RemovalKind = 'removed_by_participant' | 'ended' | 'connection_lost';
 
 export interface ChatMessage { sender: string; text: string; sentAt?: string }

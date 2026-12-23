@@ -6,9 +6,9 @@ import { isBotDisplayName } from '@vexa/teams-capture';
 import type { Page } from 'playwright';
 import { AUDIBLE_PEAK, createAcsCapture } from './capture.js';
 import { createAcsChat } from './chat.js';
-import { describeEnd, isLobbyDenial, removalKind, type CallEndCode } from './call-end.js';
+import { describeEnd, isClientFailure, isLobbyDenial, removalKind, type CallEndCode } from './call-end.js';
 import { openCallPage, type CallPage } from './call-page.js';
-import type { AcsCredential, AcsMeetingClient, JoinResult, Log, RemovalKind } from './ports.js';
+import { MeetingClosedError, type AcsCredential, type AcsMeetingClient, type JoinResult, type Log, type RemovalKind } from './ports.js';
 import type { PageEvent } from './protocol.js';
 
 /** How long the SDK may take to reach the lobby or the meeting. */
@@ -24,7 +24,7 @@ export interface AcsMeetingClientOptions {
   botName: string;
   /** How long the bot waits in the lobby. */
   lobbyTimeoutMs: number;
-  /** Called once per join. It does its own retrying: a rejection ends the bot. */
+  /** Called once per join. It does its own retrying: a rejection ends the join. */
   fetchCredential: () => Promise<AcsCredential>;
   log: Log;
   /** The recording sink's key for this meeting. */
@@ -131,7 +131,7 @@ export function createAcsMeetingClient(options: AcsMeetingClientOptions): AcsMee
     });
     let lobby = false;
     after(CONNECT_TIMEOUT_MS, () => {
-      settle({ outcome: 'error', reason: `${JOIN_REFUSED}: neither the lobby nor the meeting was reached in ${CONNECT_TIMEOUT_MS / 1000} s` });
+      settle({ outcome: 'error', clientFailed: true, reason: `${JOIN_REFUSED}: neither the lobby nor the meeting was reached in ${CONNECT_TIMEOUT_MS / 1000} s` });
       void hangUp();
     });
     onJoinState = (next, end) => {
@@ -149,7 +149,7 @@ export function createAcsMeetingClient(options: AcsMeetingClientOptions): AcsMee
       } else if (next === 'Disconnected') {
         settle(lobby && isLobbyDenial(end)
           ? { outcome: 'rejected', reason: `denied in the lobby: ${describeEnd(end)}` }
-          : { outcome: 'error', reason: `${JOIN_REFUSED}: ${describeEnd(end)}` });
+          : { outcome: 'error', reason: `${JOIN_REFUSED}: ${describeEnd(end)}`, ...(!leaving && isClientFailure(end, lobby) ? { clientFailed: true as const } : {}) });
       }
     };
     return { verdict, settle };
@@ -161,7 +161,7 @@ export function createAcsMeetingClient(options: AcsMeetingClientOptions): AcsMee
         try {
           credential = await options.fetchCredential();
         } catch (e) {
-          return { outcome: 'error', reason: `${TOKEN_UNAVAILABLE}: ${String((e as Error)?.message ?? e)}` };
+          return { outcome: 'error', reason: `${TOKEN_UNAVAILABLE}: ${String((e as Error)?.message ?? e)}`, ...(e instanceof MeetingClosedError ? {} : { clientFailed: true as const }) };
         }
         // Withdrawn while the credential was on its way: the bot no longer wants in.
         if (leaving) return { outcome: 'error', reason: 'withdrawn before the join' };
@@ -169,9 +169,9 @@ export function createAcsMeetingClient(options: AcsMeetingClientOptions): AcsMee
         try {
           callPage = await openCallPage(page, onEvent);
           const started = await callPage.run('join', { token: credential.token, meetingLink: options.meetingUrl, displayName: options.botName });
-          if (!started.ok) settle({ outcome: 'error', reason: `${JOIN_REFUSED}: ${describeEnd(started)} ${started.message}` });
+          if (!started.ok) settle({ outcome: 'error', clientFailed: true, reason: `${JOIN_REFUSED}: ${describeEnd(started)} ${started.message}` });
         } catch (e) {
-          settle({ outcome: 'error', reason: `${JOIN_REFUSED}: ${String((e as Error)?.message ?? e)}` });
+          settle({ outcome: 'error', ...(leaving ? {} : { clientFailed: true as const }), reason: `${JOIN_REFUSED}: ${String((e as Error)?.message ?? e)}` });
         }
         const result = await verdict;
         if (result.outcome === 'admitted') {

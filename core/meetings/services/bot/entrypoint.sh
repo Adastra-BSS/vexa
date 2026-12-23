@@ -65,6 +65,10 @@ pactl load-module module-null-sink sink_name=record_sink rate=48000 \
 pactl set-default-sink record_sink 2>/dev/null || true
 }
 
+# A worker that turns out to need the desktop after all runs this script again for just that part.
+if [ "${1:-}" = "desktop" ]; then start_desktop; exit 0; fi
+export BOT_ENTRYPOINT="${BASH_SOURCE[0]}"
+
 if needs_desktop; then start_desktop; else echo "[entrypoint] Teams over ACS: no display, no sound server"; fi
 
 # Run the worker from its package dir so the schema path (src→../../../contracts)

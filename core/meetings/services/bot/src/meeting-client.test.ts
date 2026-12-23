@@ -80,7 +80,7 @@ async function runMeeting(i: Invocation, client: Awaited<ReturnType<typeof creat
   const events: LifecycleEvent[] = [];
   const orchestrator = createOrchestrator(i, {
     lifecycle: { async emit(e) { events.push(e); if (e.status === 'active') setTimeout(() => orchestrator.stop('stopped'), 5); } },
-    join: client.join, chat: client.chat, joinPath,
+    join: client.join, chat: client.chat, joinPath: client.joinPath ?? (() => joinPath),
     pipeline: { start: () => client.capture.start(sinks()), stop: () => client.capture.stop() },
     acts: noopActs(), aloneness: noopAloneness(),
   });
@@ -98,14 +98,18 @@ async function main(): Promise<void> {
     check('path: an unknown value is refused by name', error.includes('BOT_TEAMS_JOIN_PATH') && error.includes('teams_app'), error);
   }
 
-  // Teams on ACS gets the ACS client (acs-client.test.ts), never the web client's browser.
+  // Teams on ACS gets the ACS client (acs-client.test.ts); one that cannot be built leaves it to the web client.
   {
     const browser = fakeBrowser();
-    let refusal = '';
-    await createMeetingClient(inv('teams'), 'acs', { env: CHAT_ENV, engine: fakeEngine(browser.calls), chatListening: false, parts: browser.parts })
-      .catch((e) => { refusal = String(e); });
-    check('acs: Teams is built by the ACS client', refusal.includes('acs_unsupported'), refusal);
-    check('acs: no web client browser is launched', browser.calls.length === 0, JSON.stringify(browser.calls));
+    let desktop = 0;
+    const i = inv('teams');
+    const client = await createMeetingClient(i, 'acs', {
+      env: CHAT_ENV, engine: fakeEngine(browser.calls), chatListening: false, parts: browser.parts, startDesktop: async () => { desktop++; },
+    });
+    check('acs: no web client browser is launched for the ACS client', browser.calls.length === 0 && desktop === 0, JSON.stringify(browser.calls));
+    const terminal = await runMeeting(i, client);
+    check('acs: a client that cannot be built falls back, display first', desktop === 1 && browser.calls.join().startsWith('launch,join,capture'), browser.calls.join());
+    check('acs: the terminal event names the path the bot was on', terminal.status === 'completed' && terminal.join_path === 'web_client', JSON.stringify(terminal));
   }
 
   // Google Meet does not know the setting.
@@ -193,7 +197,7 @@ async function main(): Promise<void> {
   }
 
   if (failed) { console.error(`\nmeeting-client (L2): ${failed} check(s) FAILED.`); process.exit(1); }
-  console.log('\nmeeting-client (L2): one client per platform and join path, with no fallback between them.');
+  console.log('\nmeeting-client (L2): one client per platform and join path; only Teams over ACS falls back, to the web client.');
 }
 
 void main();

@@ -111,8 +111,8 @@ export interface OrchestratorDeps {
   /** Optional - the meeting chat. The core only ends it, once the bot has left: a chat that is still
    *  read during the teardown can still discard the meeting. */
   chat?: MeetingChat;
-  /** Optional - how the bot enters a Teams meeting, reported on the terminal event. */
-  joinPath?: TeamsJoinPath;
+  /** Optional - how the bot entered, or last tried to enter, a Teams meeting; reported on the terminal event. */
+  joinPath?: () => TeamsJoinPath | undefined;
 }
 
 /** The dedicated non-zero exit code for a pre-join control-plane-unreachable abort (#530). On
@@ -180,7 +180,10 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
     connection_id: inv.connectionId ?? '',
     ...(inv.container_name ? { container_id: inv.container_name } : {}),
   };
-  const joinPath: Partial<LifecycleEvent> = deps.joinPath ? { join_path: deps.joinPath } : {};
+  const joinPath = (): Partial<LifecycleEvent> => {
+    const path = deps.joinPath?.();
+    return path ? { join_path: path } : {};
+  };
   const recordingKey = `${inv.platform}/${inv.nativeMeetingId ?? inv.connectionId ?? 'session'}`;
 
   let cur: BotStatus = 'joining';
@@ -203,7 +206,7 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
       status,
       timestamp: extra.timestamp ?? eventTime(),
       ...extra,
-      ...(isTerminal(status) ? joinPath : {}),
+      ...(isTerminal(status) ? joinPath() : {}),
       ...(degraded ?? {}),
     });
   };
@@ -315,7 +318,7 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
           unreachable_channels: unreachable,
           reason: `${CONTROL_PLANE_UNREACHABLE}: control plane unreachable at boot (${unreachable.join(', ')}); refused to join`,
           exit_code: CONTROL_PLANE_UNREACHABLE_EXIT,
-          ...joinPath,
+          ...joinPath(),
         }).catch(() => { /* the channel that would carry this is the one that is down */ });
         return { exitCode: CONTROL_PLANE_UNREACHABLE_EXIT, status: 'failed', completionReason: 'join_failure' };
       }

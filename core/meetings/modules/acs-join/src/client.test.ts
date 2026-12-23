@@ -3,6 +3,7 @@
  * the billed time. Run: npx tsx src/client.test.ts
  */
 import { mock } from 'node:test';
+import { MeetingClosedError } from './ports.js';
 import { createAcsMeetingClient, type AcsMeetingClientOptions } from './client.js';
 import type { CaptureSinks } from './ports.js';
 import { check, fakePage, finish, settle } from './test-page.js';
@@ -187,6 +188,29 @@ for (const subCode of [5854, 5300]) {
   release();
   await joined;
   check('withdrawn while the token was on its way: never joins', t.ran('join').length === 0, t.commands);
+}
+
+// ---- whose failure it was: only the client's own lets another client try ----
+{
+  const failed = async (over: Partial<AcsMeetingClientOptions>, run: (t: ReturnType<typeof setup>) => void) => {
+    const t = setup(over);
+    const joined = t.join();
+    await settle();
+    run(t);
+    return (await joined).clientFailed === true;
+  };
+  const none = () => { /* the join fails by itself */ };
+  check('client failure: no token', await failed({ fetchCredential: async () => { throw new Error('503'); } }, none));
+  check('not a client failure: the meeting is over', !await failed({ fetchCredential: async () => { throw new MeetingClosedError('404'); } }, none));
+  const end = (lobby: boolean, code?: number, subCode?: number) => failed({}, (t) => { t.state(lobby ? 'InLobby' : 'Connecting', 0); t.state('Disconnected', 10, { code, subCode }); });
+  check('client failure: Teams takes no such client', await end(false, 403, 5854));
+  check('client failure: an unmapped refusal before the lobby', await end(false, 777, 999));
+  check('not a client failure: the meeting ended before the lobby', !await end(false, 0, 5003));
+  check('client failure: the connection is lost in the lobby', await end(true, 408, 999) && await end(true, 0, 4521));
+  check('not a client failure: a person refused the bot', !await end(true, 0, 5854) && !await end(true, 0, 5300));
+  check('not a client failure: an unmapped end in the lobby may be a refusal', !await end(true, 777, 999));
+  check('client failure: the page crashed in the lobby', await failed({}, (t) => { t.state('InLobby', 0); t.crash(); }));
+  check('not a client failure: the bot withdrew', !await failed({}, (t) => { t.state('Connecting', 0); void t.client.join.leave('stopped'); t.state('Disconnected', 10, { code: 0, subCode: 0 }); }));
 }
 
 // ---- the end of the call ----

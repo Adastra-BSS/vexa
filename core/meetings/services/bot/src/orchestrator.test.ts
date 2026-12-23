@@ -753,7 +753,7 @@ async function main(): Promise<void> {
   }
   {
     const lc = recordingSink();
-    await createOrchestrator(inv({ platform: 'teams' }), { lifecycle: lc, join: mockJoin('admitted'), pipeline: noopPipeline(), acts: noopActs(), aloneness: noopAloneness(), joinPath: 'web_client' }).run({ maxActiveMs: 5 });
+    await createOrchestrator(inv({ platform: 'teams' }), { lifecycle: lc, join: mockJoin('admitted'), pipeline: noopPipeline(), acts: noopActs(), aloneness: noopAloneness(), joinPath: () => 'web_client' }).run({ maxActiveMs: 5 });
     check('join path: on the terminal event only', last(lc.events).join_path === 'web_client' && lc.events.slice(0, -1).every((e) => e.join_path === undefined), JSON.stringify(lc.events));
     check('join path: the events still conform', allConform(lc.events));
   }

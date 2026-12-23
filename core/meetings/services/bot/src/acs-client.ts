@@ -3,7 +3,7 @@
  * what this client refuses to do, gets the bot's credential from meeting-api, and holds the join until
  * its time.
  */
-import { checkAcsJoin, createAcsMeetingClient, launchCallBrowser, type AcsCheckResult, type AcsCredential } from '@vexa/acs-join';
+import { checkAcsJoin, createAcsMeetingClient, launchCallBrowser, MeetingClosedError, type AcsCheckResult, type AcsCredential } from '@vexa/acs-join';
 import { renderChatText } from '@vexa/join';
 import type { Invocation } from './config.js';
 import { holdUntilJoinTime, JOIN_NOT_BEFORE_ENV } from './join-hold.js';
@@ -59,9 +59,10 @@ export async function fetchAcsCredential(inv: Invocation, { fetch, sleep, now }:
         return { token: body.token, userId: body.user_id, endpoint: body.endpoint, expiresOn: body.expires_on };
       }
       cause = `meeting-api answered ${response.status}`;
-      if (response.status === 401 || response.status === 404) throw new CredentialRefused(cause);
+      if (response.status === 404) throw new MeetingClosedError(cause);
+      if (response.status === 401) throw new CredentialRefused(cause);
     } catch (e) {
-      if (e instanceof CredentialRefused) throw e;
+      if (e instanceof CredentialRefused || e instanceof MeetingClosedError) throw e;
       cause = `meeting-api not reached: ${String((e as Error)?.message ?? e)}`;
     }
     if (now() + wait > deadline) throw new Error(cause);

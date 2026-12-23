@@ -286,7 +286,8 @@ runtime:
   # Hard cap on the active phase (policy P8). Empty uses the bot's 12-hour default.
   maxActiveMs: ""
   # How bots join Teams meetings: "web_client" (the Teams web client) or "acs" (Azure Communication
-  # Services, which needs meetingApi.acs). Other platforms ignore it.
+  # Services, which needs meetingApi.acs). A bot whose ACS join fails before admission tries once more
+  # as a web client, so size bots for the web client on both. Other platforms ignore it.
   teamsJoinPath: "web_client"
   # Message every bot posts once into the meeting chat right after admission (Teams), e.g. a
   # recording notice. Multi-line text is kept as is; empty posts nothing.

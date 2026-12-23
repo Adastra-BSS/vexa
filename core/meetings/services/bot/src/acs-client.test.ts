@@ -107,7 +107,7 @@ async function main(): Promise<void> {
     const events: LifecycleEvent[] = [];
     const orchestrator = createOrchestrator(inv(), {
       lifecycle: { async emit(e) { events.push(e); if (e.status === 'awaiting_admission') joinedAt = Date.now(); if (e.status === 'active') setTimeout(() => orchestrator.stop('stopped'), 5); } },
-      join: client.join, chat: client.chat, joinPath: 'acs',
+      join: client.join, chat: client.chat, joinPath: () => 'acs',
       pipeline: { start: () => client.capture.start({} as never), stop: () => client.capture.stop() },
       acts: noopActs(), aloneness: noopAloneness(),
       degraded: () => ({ acs_seat_s: client.seatSeconds?.() }),

@@ -192,7 +192,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   // Browser-launch failure must NOT crash the root: fall back to a client that cannot join, so the
   // orchestrator still emits a clean terminal failed(join_failure).
   let client: MeetingClient;
-  let joinPath: TeamsJoinPath | undefined;
+  let configuredPath: TeamsJoinPath | undefined;
   let acts: ActsSource = liveActs;
   const recording = inv.recordingEnabled ? createBotRecordingSink({ inv, log: (m) => console.log(`[bot] ${m}`) }) : undefined;
   // O-TEL-1: persist the raw captured-signal.v1 stream for offline replay. Off ⇒ the tap is a
@@ -250,8 +250,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
         } catch { /* an observation must never disturb the meeting */ }
       },
     });
-    if (inv.platform === 'teams') joinPath = resolveTeamsJoinPath(env);
-    client = await createMeetingClient(inv, joinPath ?? 'web_client', {
+    if (inv.platform === 'teams') configuredPath = resolveTeamsJoinPath(env);
+    client = await createMeetingClient(inv, configuredPath ?? 'web_client', {
       env, engine, chatListening: listensToChat(inv, env), telemetry: signalRecorder?.sink,
     });
   } catch (e) {
@@ -359,7 +359,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     notice: afterAdmission,
     leaveNotice,
     chat: client.chat,
-    joinPath,
+    joinPath: () => client.joinPath?.() ?? configuredPath,
     degraded: () => {
       const faults = sttFaults.report();
       const timeline = speakerTimeline.snapshot();

@@ -33,6 +33,8 @@ export interface JoinResult {
   outcome: JoinOutcome;
   /** The human cause text (e.g. the AdmissionError message). Rides onto lifecycle.v1 `reason`. */
   reason?: string;
+  /** The client failed, not the bot's admission: another client may still try. Reported by the ACS client only. */
+  clientFailed?: true;
 }
 
 /** Drives the platform join. The real adapter wraps @vexa/join.joinMeeting + admission

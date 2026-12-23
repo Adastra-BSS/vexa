@@ -23,10 +23,13 @@ const LOST_CODES = new Set([408, 410, 490, 491, 496, 497, 498]);
 /** How long the call must have been empty and silent for an unmapped end to count as a normal one. */
 export const EVIDENCE_WINDOW_MS = 30_000;
 
+const isKnownLoss = ({ code, subCode }: CallEndCode): boolean =>
+  (subCode !== undefined && LOST_SUBCODES.has(subCode)) || (code !== undefined && LOST_CODES.has(code));
+
 export function removalKind({ code, subCode }: CallEndCode, evidence: EndEvidence): RemovalKind {
   if (subCode !== undefined && REMOVED_SUBCODES.has(subCode)) return 'removed_by_participant';
   if (subCode !== undefined && ENDED_SUBCODES.has(subCode)) return 'ended';
-  if ((subCode !== undefined && LOST_SUBCODES.has(subCode)) || (code !== undefined && LOST_CODES.has(code))) return 'connection_lost';
+  if (isKnownLoss({ code, subCode })) return 'connection_lost';
   const since = evidence.now - EVIDENCE_WINDOW_MS;
   const empty = evidence.emptySince !== undefined && evidence.emptySince <= since;
   const silent = evidence.lastHeardAt === undefined || evidence.lastHeardAt <= since;
@@ -36,6 +39,14 @@ export function removalKind({ code, subCode }: CallEndCode, evidence: EndEvidenc
 /** Someone in the meeting refused the bot while it waited: a denial, or its removal from the lobby. */
 export function isLobbyDenial({ subCode }: CallEndCode): boolean {
   return subCode === ACCESS_DENIED_SUBCODE || (subCode !== undefined && REMOVED_SUBCODES.has(subCode));
+}
+
+/** A join that ended without anyone deciding about the bot. In the lobby an unmapped code may be a
+ *  person's refusal, so there only a known loss counts, or an end that no code came with. */
+export function isClientFailure(end: CallEndCode, lobby: boolean): boolean {
+  const { code, subCode } = end;
+  if (subCode !== undefined && (REMOVED_SUBCODES.has(subCode) || ENDED_SUBCODES.has(subCode))) return false;
+  return !lobby || isKnownLoss(end) || (code === undefined && subCode === undefined);
 }
 
 /** A join refused before the lobby because of what the bot is: Microsoft documents no code of its own

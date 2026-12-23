@@ -6,7 +6,8 @@
  *
  * The client is chosen by platform and, for Teams, by the deployment's join path
  * (BOT_TEAMS_JOIN_PATH). The path is the same for every Teams bot of a deployment: nothing in the
- * invocation can change it, and a client that fails never hands over to another one.
+ * invocation can change it. A bot on `acs` whose join fails on the client itself goes on as a web client
+ * (web-client-fallback.ts); every other client that fails ends the bot.
  */
 import {
   nudgeTeamsPointer, openTeamsChatPane, refreshTeamsChatPane, sendGoogleMeetChatMessage, sendTeamsChatMessage,
@@ -26,6 +27,8 @@ import type { JoinDriver, MeetingChat, Pipeline, TeamsJoinPath, TelemetrySink } 
 import type { BotRecordingSink } from './recording.js';
 import type { SpeakerTimeline } from './speaker-timeline.js';
 import { botEvent } from './telemetry.js';
+import { withWebClientFallback } from './web-client-fallback.js';
+import { startDesktop } from './desktop.js';
 import { startVideoRecording, wantsVideoCapture } from './video-recording.js';
 
 export const TEAMS_JOIN_PATH_ENV = 'BOT_TEAMS_JOIN_PATH';
@@ -67,6 +70,8 @@ export interface MeetingClient {
   voice?: SpeakController;
   /** Billed time in the call so far, for a client whose join is billed by it. */
   seatSeconds?(): number | undefined;
+  /** The Teams path this client is on, for a client that can change it. */
+  joinPath?(): TeamsJoinPath;
   /** Release the browser. Never throws. */
   close(): Promise<void>;
 }
@@ -109,6 +114,8 @@ export interface MeetingClientDeps {
   telemetry?: TelemetrySink;
   parts?: Partial<BrowserParts>;
   acsParts?: Partial<AcsParts>;
+  /** Bring up the display and the sound server the web client's browser needs. */
+  startDesktop?: () => Promise<void>;
 }
 
 /**
@@ -116,7 +123,16 @@ export interface MeetingClientDeps {
  * launched; the caller then runs on `unavailableMeetingClient`, so the bot still reports its end.
  */
 export async function createMeetingClient(inv: Invocation, path: TeamsJoinPath, deps: MeetingClientDeps): Promise<MeetingClient> {
-  if (inv.platform === 'teams' && path === 'acs') return createAcsClient(inv, deps.env, deps.acsParts);
+  if (inv.platform === 'teams' && path === 'acs') {
+    return withWebClientFallback({
+      acs: () => createAcsClient(inv, deps.env, deps.acsParts),
+      webClient: async () => {
+        await (deps.startDesktop ?? (() => startDesktop(deps.env)))();
+        return createWebMeetingClient(inv, deps);
+      },
+      onFallback: (reason, stage) => botEvent('join_fallback', { meeting_id: inv.meeting_id, from: 'acs', to: 'web_client', stage, reason }),
+    });
+  }
   return createWebMeetingClient(inv, deps);
 }
 
